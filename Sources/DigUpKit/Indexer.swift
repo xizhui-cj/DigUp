@@ -141,11 +141,12 @@ public final class Indexer {
     /// first.
     @discardableResult
     public func run(limit: Int? = nil, only ids: Set<Int64>? = nil, shouldStop: () -> Bool = { false },
+                    onActivity: @escaping @Sendable (String, String, Bool) -> Void = { _, _, _ in },
                     onEvent: (Event) -> Void = { _ in }) throws -> [String: Int] {
         let queue = try store.pending(limit: limit, only: ids)
         var states: [String: Int] = [:]
         var done = 0
-        try process(Self.batches(queue).map { Job(files: $0) }, shouldStop: shouldStop) { _, job, results, seconds in
+        try process(Self.batches(queue).map { Job(files: $0) }, shouldStop: shouldStop, activity: onActivity) { _, job, results, seconds in
             for (offset, file) in job.files.enumerated() {
                 let (state, note) = results[offset]
                 states[state, default: 0] += 1
@@ -175,7 +176,8 @@ public final class Indexer {
     /// first) loses nothing, and the next pass goes on from there. It runs once nothing is pending: a book's last
     /// pages matter less than everything else's first ones, and they take a while (0.04–0.2 s a page, 2026-10-09).
     @discardableResult
-    public func finishLongFiles(shouldStop: () -> Bool = { false }, onStep: (Step) -> Void = { _ in }) throws
+    public func finishLongFiles(shouldStop: () -> Bool = { false },
+                                onActivity: @escaping @Sendable (String, String, Bool) -> Void = { _, _, _ in }, onStep: (Step) -> Void = { _ in }) throws
         -> [String: Int] {
         var jobs: [Job] = []
         for file in try store.unfinished() {
@@ -196,7 +198,7 @@ public final class Indexer {
         var files = Set(jobs.map { $0.files[0].id }).count
         var states: [String: Int] = [:]
         var finished = Set<Int64>()
-        try process(jobs, shouldStop: shouldStop) { index, job, results, seconds in
+        try process(jobs, shouldStop: shouldStop, activity: onActivity) { index, job, results, seconds in
             let file = job.files[0]
             let (state, note) = results[0]
             if state != "partial", finished.insert(file.id).inserted {
@@ -219,6 +221,7 @@ public final class Indexer {
     /// (images scaled, screenshots OCR'd, PDF pages rendered, audio and video decoded). OCR alone is ~0.24 s per Retina
     /// screenshot, about as long as embedding it.
     private func process(_ jobs: [Job], shouldStop: () -> Bool,
+                         activity: @escaping @Sendable (String, String, Bool) -> Void,
                          committed: (Int, Job, [(String, String?)], Double) -> Void,
                          skip: (Job) -> Bool = { _ in false }) throws {
         var ahead: PendingBatch?
@@ -233,13 +236,15 @@ public final class Indexer {
         for (index, job) in jobs.enumerated() {
             guard !shouldStop() else { break }
             let started = Date()
-            let prepared = (ahead ?? prepare(job)).wait()
-            ahead = index + 1 < jobs.count ? prepare(jobs[index + 1]) : nil
+            let prepared = (ahead ?? prepare(job, activity: activity)).wait()
+            ahead = index + 1 < jobs.count ? prepare(jobs[index + 1], activity: activity) : nil
             defer { try? FileManager.default.removeItem(at: prepared.folder) }
             guard !skip(job) else { continue }
             // The helper's and the CLI's main thread has no run loop to drain what Foundation autoreleases while a job
             // commits: without a pool per job it all stayed until the process exited (~30 KB a text chunk).
             let modelWasRunning = worker != nil
+            for file in job.files { activity(file.path, "embedding", true) }
+            defer { for file in job.files { activity(file.path, "embedding", false) } }
             let results = try autoreleasepool { try commit(prepared) }
             let seconds = Date().timeIntervalSince(started)
             if modelWasRunning { measure(prepared, seconds: seconds) }   // else it's seconds of the model starting
@@ -388,22 +393,30 @@ public final class Indexer {
         readingLock.withLock { reading = (path, Date()) }
     }
 
-    private func prepare(_ job: Job) -> PendingBatch {
+    private func prepare(_ job: Job, activity: @escaping @Sendable (String, String, Bool) -> Void) -> PendingBatch {
         let pending = PendingBatch()
         jobsPrepared += 1
         let (options, folder) = (options, scratch.appendingPathComponent("batch-\(jobsPrepared)"))
         preparing.async {
-            pending.fulfill(Self.prepare(job, options: options, into: folder))
+            pending.fulfill(Self.prepare(job, options: options, into: folder, activity: activity))
         }
         return pending
     }
 
-    static func prepare(_ job: Job, options: IndexOptions, into folder: URL) -> Prepared {
+    static func prepare(_ job: Job, options: IndexOptions, into folder: URL,
+                        activity: @Sendable (String, String, Bool) -> Void = { _, _, _ in }) -> Prepared {
         let batch = job.files
         var prepared = Prepared(batch: batch, step: job.step, folder: folder)
         let url = URL(fileURLWithPath: batch[0].path)
-        startReading(batch[0].path)
-        defer { readingLock.withLock { reading = nil } }
+        let individualImages = batch[0].kind == .image || batch[0].kind == .screenshot
+        if !individualImages {
+            startReading(batch[0].path)
+            activity(batch[0].path, "reading", true)
+        }
+        defer {
+            if !individualImages { activity(batch[0].path, "reading", false) }
+            readingLock.withLock { reading = nil }
+        }
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             switch batch[0].kind {
@@ -413,6 +426,8 @@ public final class Indexer {
                 for (slot, file) in batch.enumerated() {
                     let url = URL(fileURLWithPath: file.path)
                     startReading(file.path)
+                    activity(file.path, "reading", true)
+                    defer { activity(file.path, "reading", false) }
                     do {
                         let image = try ImageExtractor.prepare(url, maxPixel: screenshot ? 1536 : 1024,
                                                                minSide: options.minImageSide, to: folder,

@@ -67,6 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         keyEquivalent: "")
         appMenu.addItem(ActionMenuItem("Check for Updates…") { [weak app] in app?.updates.checkNow() })
         appMenu.addItem(.separator())
+        appMenu.addItem(ActionMenuItem("Index Activity…") { [weak app] in app?.activityWindow.show() })
         appMenu.addItem(ActionMenuItem("Settings…", key: ",") { [weak app] in app?.showSettings() })
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Hide DigUp", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")

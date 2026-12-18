@@ -40,4 +40,33 @@ import Testing
         #expect(report.leftOut[folder.path]?["inside a code project"] == 1)
         #expect(report.leftOut[folder.path]?["code or data file"] == 2)   // the two package.json files
     }
+    @Test func excludedFoldersAreCountedWithoutWalkingTheirContents() throws {
+        try write("keep.md", "keep")
+        try write("excluded/hidden.md", "hidden")
+        try write("excluded/deeper/hidden.md", "hidden")
+        var options = IndexOptions()
+        options.excludedFolders = [folder.appendingPathComponent("excluded").path]
+        let report = Crawler.crawl([folder], options: options)
+        let bucket = report.omissionGroups[folder.path]?["folders excluded folder"]?["(folders)"]
+        #expect(bucket?.count == 1)
+        #expect(bucket?.folders == true)
+        #expect(bucket?.paths == [folder.appendingPathComponent("excluded").path])
+        #expect(report.skipped["folders excluded folder"] == nil)
+        #expect(names(report) == ["keep.md"])
+    }
+
+    @Test func omittedExtensionsAreGroupedWithoutChangingCandidates() throws {
+        try write("keep.md", "keep")
+        for i in 0..<4 { try write("data\(i).json", "{}") }
+        for i in 0..<2 { try write("table\(i).csv", "a,b") }
+        try write("README", "read me")
+        let report = Crawler.crawl([folder], options: IndexOptions())
+        let data = report.omissionGroups[folder.path]?["code or data file"]
+        #expect(data?[".json"]?.count == 4)
+        #expect(data?[".json"]?.paths.count == 3)
+        #expect(data?[".csv"]?.count == 2)
+        #expect(report.omissionGroups[folder.path]?["other type"]?["(no extension)"]?.count == 1)
+        #expect(names(report) == ["keep.md"])
+    }
+
 }

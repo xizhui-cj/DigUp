@@ -10,6 +10,28 @@ public struct Candidate: Sendable {
     public let device: UInt64
 }
 
+/// Bounded examples for a group of files or unopened folders.
+public struct OmissionBucket: Codable, Sendable, Equatable {
+    public var count = 0
+    public var paths: [String] = []
+    public var folders = false
+
+    public init() {}
+
+    public mutating func add(path: String, folder: Bool = false) {
+        count += 1
+        folders = folder
+        if paths.count < 3 { paths.append(path) }
+    }
+
+    public static func extensionKey(_ path: String) -> String {
+        let ext = (path as NSString).pathExtension.lowercased()
+        return ext.isEmpty ? "(no extension)" : "." + ext
+    }
+}
+
+public typealias OmissionGroups = [String: [String: OmissionBucket]]
+
 public struct CrawlReport: Sendable {
     public var candidates: [Candidate] = []
     public var skipped: [String: Int] = [:]          // reason → files
@@ -18,6 +40,7 @@ public struct CrawlReport: Sendable {
     /// What each chosen folder left out, by reason (the same counts as `skipped`, split by folder), so the apps can
     /// say why a folder shows fewer files than it holds.
     public var leftOut: [String: [String: Int]] = [:]
+    public var omissionGroups: [String: OmissionGroups] = [:]
 }
 
 /// Walks the chosen folders and applies `Rules`. Reads metadata only, never file contents (except the 600-byte
@@ -40,15 +63,22 @@ public enum Crawler {
         var found: [Candidate] = []
         var foundRoot: [String: String] = [:]   // path → the chosen folder it was found under (a folder inside
                                                 // another root would be walked twice)
-        func leftOut(_ reason: String, under root: String) {
-            report.skipped[reason, default: 0] += 1
+        func record(_ reason: String, path: String, under root: String, folder: Bool = false) {
             report.leftOut[root, default: [:]][reason, default: 0] += 1
+            let key = folder ? "(folders)" : OmissionBucket.extensionKey(path)
+            report.omissionGroups[root, default: [:]][reason, default: [:]][key, default: OmissionBucket()]
+                .add(path: path, folder: folder)
+        }
+        func leftOut(_ reason: String, path: String, under root: String, folder: Bool = false) {
+            report.skipped[reason, default: 0] += 1
+            record(reason, path: path, under: root, folder: folder)
         }
         let rootPaths = Set(roots.map { $0.standardizedFileURL.path })
 
         for root in roots.map({ $0.standardizedFileURL }) {
             if Rules.isCacheDirectory(root) {
                 report.skippedFolders["cache folder", default: 0] += 1
+                record("folders cache folder", path: root.path, under: root.path, folder: true)
                 continue
             }
             // A folder chosen on purpose is read whole, whatever markers it holds (a home folder with its dotfiles in
@@ -83,7 +113,7 @@ public enum Crawler {
                         ?? (options.code ? Rules.codeSkipReason(forFolder: url) : nil) {
                         walker.skipDescendants()
                         report.skippedFolders[reason, default: 0] += 1
-                        report.leftOut[root.path, default: [:]]["folders " + reason, default: 0] += 1
+                        record("folders " + reason, path: url.path, under: root.path, folder: true)
                     } else if options.code {
                         repos.enter(url.path)
                     } else if Rules.isProjectRoot(url.path) {
@@ -94,24 +124,24 @@ public enum Crawler {
                 if isPackage {
                     walker.skipDescendants()   // macOS's enumerator never enters one; elsewhere it would
                     let library = ["photoslibrary", "photolibrary"].contains(url.pathExtension.lowercased())
-                    leftOut(library ? "Photos library" : "app or bundle", under: root.path)
+                    leftOut(library ? "Photos library" : "app or bundle", path: url.path, under: root.path, folder: true)
                     return
                 }
                 let classification = options.code ? Rules.classifyCode(url, options: options)
                     : Rules.classify(url, values: values, options: options)
                 switch classification {
                 case .ignore:
-                    leftOut("other type", under: root.path)
+                    leftOut("other type", path: url.path, under: root.path)
                 case .skip(let reason):
-                    leftOut(reason, under: root.path)
+                    leftOut(reason, path: url.path, under: root.path)
                 case .index(let kind):
                     guard let info = FileSystem.info(of: url.path), info.isRegular else {
-                        leftOut("link or special file", under: root.path)
+                        leftOut("link or special file", path: url.path, under: root.path)
                         return
                     }
                     // Reading a dataless placeholder (iCloud "Optimize Mac Storage", File Providers) downloads it.
                     if info.dataless {
-                        leftOut("in the cloud, not downloaded", under: root.path)
+                        leftOut("in the cloud, not downloaded", path: url.path, under: root.path)
                         return
                     }
                     if options.code {
@@ -119,11 +149,11 @@ public enum Crawler {
                         let limit = url.pathExtension.lowercased() == "ipynb" ? options.maxNotebookBytes
                             : options.maxCodeBytes
                         if info.size > limit {
-                            leftOut("too big to be written by hand", under: root.path)
+                            leftOut("too big to be written by hand", path: url.path, under: root.path)
                             return
                         }
                         if repos.ignores(url.path) {
-                            leftOut("ignored by git", under: root.path)
+                            leftOut("ignored by git", path: url.path, under: root.path)
                             return
                         }
                     }
@@ -155,7 +185,7 @@ public enum Crawler {
         var kept: [Candidate] = []
         for file in found {
             if !options.code, file.kind != .screenshot, isInProject((file.path as NSString).deletingLastPathComponent) {
-                leftOut("inside a code project", under: foundRoot[file.path] ?? "")
+                leftOut("inside a code project", path: file.path, under: foundRoot[file.path] ?? "")
             } else {
                 kept.append(file)
             }
@@ -171,7 +201,7 @@ public enum Crawler {
                 kept.removeAll { file in
                     let skip = datasets[(file.path as NSString).deletingLastPathComponent] != nil
                         && [.image, .audio, .video].contains(file.kind)
-                    if skip { leftOut("dataset", under: foundRoot[file.path] ?? "") }
+                    if skip { leftOut("dataset", path: file.path, under: foundRoot[file.path] ?? "") }
                     return skip
                 }
             }

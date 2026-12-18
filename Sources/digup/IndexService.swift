@@ -228,8 +228,13 @@ final class IndexService: @unchecked Sendable {
                 "removed": summary.removed, "unchanged": summary.unchanged,
                 "ms": Int(Date().timeIntervalSince(started) * 1000),
                 "started": started.timeIntervalSince1970,   // the app checks its sync request came before this
+                "omission_groups": (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(summary.crawl.omissionGroups))) ?? [:],
                 "left_out": summary.crawl.leftOut,          // chosen folder → reason → files, for the Folders tab
             ])
+            let sample = Set(summary.queued.prefix(50))
+            if !sample.isEmpty, let files = try? part.store.pending(limit: nil, only: sample) {
+                emit(["event": "queued", "paths": files.map(\.path), "code": part.code])
+            }
         } catch {
             emit(["event": "error", "message": "sync failed: \(error)", "code": part.code])
         }
@@ -244,6 +249,7 @@ final class IndexService: @unchecked Sendable {
         var soFar = pass[part.code] ?? (done: 0, total: 0)
         soFar.total = max(soFar.total, soFar.done + ((try? part.store.pendingCount()) ?? 0))
         var doneThisRun = 0
+        emit(["event": "index_progress", "done": soFar.done, "total": soFar.total, "code": part.code])
         defer { pass[part.code] = (done: soFar.done + doneThisRun, total: soFar.total) }
         do {
             let states = try part.indexer.run(only: ids, shouldStop: { [self] in
@@ -251,6 +257,8 @@ final class IndexService: @unchecked Sendable {
                     stopRequested || (!isNew && !backfillAllowed)
                         || Date() >= yieldAt && (syncRequested || part.code && codeSyncRequested)
                 }
+            }, onActivity: { [isCode = part.code] path, stage, active in
+                emit(["event": "file_activity", "path": path, "stage": stage, "active": active, "code": isCode])
             }, onEvent: { event in
                 doneThisRun = event.done
                 soFar.total = max(soFar.total, soFar.done + event.total)
@@ -279,6 +287,8 @@ final class IndexService: @unchecked Sendable {
                     stopRequested || !backfillAllowed
                         || Date() >= yieldAt && (syncRequested || codeSyncRequested && code != nil)
                 }
+            }, onActivity: { path, stage, active in
+                emit(["event": "file_activity", "path": path, "stage": stage, "active": active, "code": false])
             }, onStep: { step in
                 emit(["event": "rest", "done": step.done, "total": step.total, "files": step.files, "path": step.path,
                       "kind": step.kind.rawValue, "state": step.state, "seconds": step.seconds, "note": step.note ?? ""])
@@ -336,17 +346,19 @@ final class IndexService: @unchecked Sendable {
         for part in parts {
             guard let counts = try? part.store.counts() else { continue }
             let prefix = part.code ? "code_" : ""
-            var files = 0, searchable = 0, pending = 0
+            var files = 0, searchable = 0, pending = 0, failed = 0
             for states in counts.byKindAndState.values {
                 for (state, count) in states {
                     files += count
                     if state == "done" || state == "partial" { searchable += count }
                     if state == "pending" { pending += count }
+                    if state == "failed" { failed += count }
                 }
             }
             fields[prefix + "files"] = files
             fields[prefix + "searchable"] = searchable
             fields[prefix + "pending"] = pending
+            fields[prefix + "failed"] = failed
             fields[prefix + "vectors"] = counts.vectors
             if !part.code { fields["unfinished"] = counts.unfinished }   // long files with pages or chunks left to read
         }
@@ -392,7 +404,11 @@ final class SharedEmbedder: @unchecked Sendable {
 /// One JSON object per line on stdout, written straight to the file descriptor (print() would buffer in a pipe).
 /// The app may be gone by now (it quit while this helper lingered): a closed pipe is an error to ignore here, not the
 /// exception that `write(_:)` raises, which used to crash the helper on its way out.
+private let emitLock = NSLock()
+
 func emit(_ fields: [String: Any]) {
-    guard let data = try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]) else { return }
-    try? FileHandle.standardOutput.write(contentsOf: data + [0x0A])
+    emitLock.withLock {
+        guard let data = try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]) else { return }
+        try? FileHandle.standardOutput.write(contentsOf: data + [0x0A])
+    }
 }

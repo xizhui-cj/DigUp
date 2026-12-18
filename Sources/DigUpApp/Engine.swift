@@ -26,6 +26,7 @@ nonisolated struct EngineStatus: Sendable, Equatable {
     var encoder = Encoder.stopped
     var files = 0        // in the index, any state
     var searchable = 0   // done or partial
+    var failed = 0
     var pending = 0      // waiting to be embedded
     var unfinished = 0   // long files with pages or chunks still to read (the backfill's rules hold them up too)
     var vectors = 0
@@ -33,6 +34,7 @@ nonisolated struct EngineStatus: Sendable, Equatable {
     var waitingFor: String?   // why the backfill waits ("on battery"), if it does
     /// Outside the set hours ("Index only at set hours"): when indexing may run again (`IndexSchedule`).
     var heldUntil: Date?
+    var codeQuietUntil: Date?
     /// The helper found no model yet (it's downloading): files are found and named, nothing gets embedded.
     var waitingForModel = false
     /// Chosen folders that aren't there right now (an unplugged drive): skipped, and their files kept.
@@ -42,6 +44,8 @@ nonisolated struct EngineStatus: Sendable, Equatable {
     /// What the last sync left out under each chosen folder, by reason (files inside code projects, other types, cloud
     /// placeholders…), for the Folders tab.
     var leftOut: [String: [String: Int]] = [:]
+    var omissions: [String: OmissionGroups] = [:]
+    var pipeline = IndexActivity()
     /// The code index, when code search is on.
     var code = Code()
 
@@ -49,9 +53,12 @@ nonisolated struct EngineStatus: Sendable, Equatable {
         var files = 0
         var searchable = 0
         var pending = 0
+        var failed = 0
         var vectors = 0
         /// Files being read into the code index (`done` of `total`), or nil.
         var indexing: Progress?
+        var omissions: [String: OmissionGroups] = [:]
+        var leftOut: [String: [String: Int]] = [:]
         /// Code folders that aren't there right now (an unplugged drive): skipped, and their files kept.
         var missingRoots: [String] = []
         /// Code folders macOS doesn't let DigUp read: skipped, files kept.
@@ -358,35 +365,39 @@ nonisolated final class Engine: @unchecked Sendable {
     }
 
     private func applyCode(_ counts: IndexStore.Counts) {
-        var files = 0, searchable = 0, pending = 0
+        var files = 0, searchable = 0, pending = 0, failed = 0
         for states in counts.byKindAndState.values {
             for (state, count) in states {
                 files += count
                 if state == "done" || state == "partial" { searchable += count }
                 if state == "pending" { pending += count }
+                if state == "failed" { failed += count }
             }
         }
         update {
             $0.code.files = files
             $0.code.searchable = searchable
             $0.code.pending = pending
+            $0.code.failed = failed
             $0.code.vectors = counts.vectors
         }
     }
 
     private func apply(_ counts: IndexStore.Counts) {
-        var files = 0, searchable = 0, pending = 0
+        var files = 0, searchable = 0, pending = 0, failed = 0
         for states in counts.byKindAndState.values {
             for (state, count) in states {
                 files += count
                 if state == "done" || state == "partial" { searchable += count }
                 if state == "pending" { pending += count }
+                if state == "failed" { failed += count }
             }
         }
         update {
             $0.files = files
             $0.searchable = searchable
             $0.pending = pending
+            $0.failed = failed
             $0.vectors = counts.vectors
             $0.unfinished = counts.unfinished
         }
@@ -416,6 +427,7 @@ nonisolated final class Engine: @unchecked Sendable {
         codeWatcher = nil
         codeSyncDebounce?.cancel()
         codeChangedSince = nil
+        update { $0.codeQuietUntil = nil }
         let present = lock.withLock { codeRoots }.filter(AppSettings.isFolder)
         guard !present.isEmpty else { return }
         codeWatcher = FolderWatcher(paths: present.map(\.path), latency: 2, queue: watchQueue) { [weak self] changes in
@@ -434,17 +446,21 @@ nonisolated final class Engine: @unchecked Sendable {
             }
         }
         guard !relevant.isEmpty else { return }
+        recordDetected(relevant)
         let now = Date()
         if codeChangedSince == nil { codeChangedSince = now }
         codeSyncDebounce?.cancel()
         let work = DispatchWorkItem { [self] in
             codeChangedSince = nil
+            update { $0.codeQuietUntil = nil }
             log("watch: code changed (\((relevant.first as NSString?)?.lastPathComponent ?? ""))")
             indexQueue.async { [self] in requestCodeSync() }
         }
         codeSyncDebounce = work
         let waited = now.timeIntervalSince(codeChangedSince ?? now)
-        watchQueue.asyncAfter(deadline: .now() + max(0, min(codeQuietSeconds, codeLongestWait - waited)), execute: work)
+        let delay = max(0, min(codeQuietSeconds, codeLongestWait - waited))
+        update { $0.codeQuietUntil = now.addingTimeInterval(delay) }
+        watchQueue.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     /// Folders whose changes don't concern the code index (what `Rules` keeps code search out of, by name).
@@ -469,6 +485,7 @@ nonisolated final class Engine: @unchecked Sendable {
                 && Rules.changeMayMatter(change.path, isFolder: change.isFolder, excludedExtensions: types)
         }.map(\.path)
         guard !paths.isEmpty else { return }
+        recordDetected(paths)
         log("watch: \(paths.count) changed (\((paths.first as NSString?)?.lastPathComponent ?? ""))")
         syncDebounce?.cancel()
         let work = DispatchWorkItem { [self] in
@@ -476,6 +493,21 @@ nonisolated final class Engine: @unchecked Sendable {
         }
         syncDebounce = work
         watchQueue.asyncAfter(deadline: .now() + 0.75, execute: work)
+    }
+
+    /// Watcher paths are only candidates for a folder check, never confirmed index jobs.
+    private func recordDetected(_ paths: [String]) {
+        var files: [String] = []
+        for path in paths.prefix(50) {
+            var directory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: path, isDirectory: &directory), !directory.boolValue {
+                files.append(path)
+            }
+        }
+        guard !files.isEmpty else { return }
+        update { status in
+            for path in files { status.pipeline.complete(path: path, state: "detected", detail: "") }
+        }
     }
 
     private func requestSync() {
@@ -590,9 +622,59 @@ nonisolated final class Engine: @unchecked Sendable {
 
     private func handle(_ event: [String: Any]) {
         func int(_ key: String) -> Int { event[key] as? Int ?? 0 }
+        if event["event"] as? String == "index_progress" {
+            let done = event["done"] as? Int ?? 0, total = event["total"] as? Int ?? 0
+            update {
+                if event["code"] as? Bool == true { $0.code.indexing = .init(done: done, total: total) }
+                else { $0.activity = .indexing(done: done, total: total) }
+            }
+            return
+        }
+        if event["event"] as? String == "file_activity" {
+            if let path = event["path"] as? String, let stage = event["stage"] as? String,
+               let active = event["active"] as? Bool {
+                update {
+                    $0.pipeline.stage(path: path, name: stage, active: active)
+                    if active { $0.pipeline.complete(path: path, state: stage, detail: "") }
+                }
+            }
+            return
+        }
+        if event["event"] as? String == "queued", let paths = event["paths"] as? [String] {
+            update { status in
+                for path in paths { status.pipeline.complete(path: path, state: "queued", detail: "") }
+            }
+            return
+        }
+        if ["file", "rest"].contains(event["event"] as? String ?? ""),
+           let path = event["path"] as? String, let state = event["state"] as? String {
+            update { status in
+                status.pipeline.complete(path: path, state: state, detail: event["note"] as? String ?? "")
+                if event["event"] as? String == "rest", state != "partial" {
+                    status.unfinished = max(0, status.unfinished - 1)
+                    if state == "failed" || state == "skipped" {
+                        status.searchable = max(0, status.searchable - 1)
+                        if state == "failed" { status.failed += 1 }
+                    }
+                }
+                if event["event"] as? String == "file" {
+                    if event["code"] as? Bool == true {
+                        status.code.pending = max(0, status.code.pending - 1)
+                        if state == "done" || state == "partial" { status.code.searchable += 1 }
+                        if state == "failed" { status.code.failed += 1 }
+                    } else {
+                        status.pending = max(0, status.pending - 1)
+                        if state == "done" || state == "partial" { status.searchable += 1 }
+                        if state == "failed" { status.failed += 1 }
+                        if state == "partial" { status.unfinished += 1 }
+                    }
+                }
+            }
+        }
         if event["code"] as? Bool == true { return handleCode(event) }
         switch event["event"] as? String {
         case "sync":
+            if let groups = Self.decodeOmissions(event) { update { $0.omissions = groups } }
             if let started = event["started"] as? Double, let wanted = syncWantedAt,
                started >= wanted.timeIntervalSince1970 {
                 syncWantedAt = nil
@@ -660,6 +742,8 @@ nonisolated final class Engine: @unchecked Sendable {
         func int(_ key: String) -> Int { event[key] as? Int ?? 0 }
         switch event["event"] as? String {
         case "sync":
+            if let groups = Self.decodeOmissions(event) { update { $0.code.omissions = groups } }
+            if let leftOut = event["left_out"] as? [String: [String: Int]] { update { $0.code.leftOut = leftOut } }
             applyCounts(event)
             // New code is read right away only when the main index has nothing waiting; else it waits its turn.
             if int("new") > 0, int("pending") == 0 { update { $0.code.indexing = .init(done: 0, total: int("new")) } }
@@ -697,11 +781,18 @@ nonisolated final class Engine: @unchecked Sendable {
         }
     }
 
+    private static func decodeOmissions(_ event: [String: Any]) -> [String: OmissionGroups]? {
+        guard let object = event["omission_groups"],
+              let data = try? JSONSerialization.data(withJSONObject: object) else { return nil }
+        return try? JSONDecoder().decode([String: OmissionGroups].self, from: data)
+    }
+
     private func applyCounts(_ event: [String: Any]) {
         if let files = event["files"] as? Int {
             update {
                 $0.files = files
                 $0.searchable = event["searchable"] as? Int ?? 0
+                $0.failed = event["failed"] as? Int ?? 0
                 $0.pending = event["pending"] as? Int ?? 0
                 $0.vectors = event["vectors"] as? Int ?? 0
                 $0.unfinished = event["unfinished"] as? Int ?? 0
@@ -711,6 +802,7 @@ nonisolated final class Engine: @unchecked Sendable {
             update {
                 $0.code.files = files
                 $0.code.searchable = event["code_searchable"] as? Int ?? 0
+                $0.code.failed = event["code_failed"] as? Int ?? 0
                 $0.code.pending = event["code_pending"] as? Int ?? 0
                 $0.code.vectors = event["code_vectors"] as? Int ?? 0
             }
@@ -726,6 +818,7 @@ nonisolated final class Engine: @unchecked Sendable {
             if case .finishing = $0.activity { $0.activity = .idle }
             if case .starting = $0.activity { $0.activity = .idle }
             $0.code.indexing = nil
+            $0.pipeline.clearStages()
         }
         refreshSearcher(force: true)
         refreshCodeSearcher(force: true)
@@ -892,7 +985,11 @@ nonisolated final class Engine: @unchecked Sendable {
         var skippedReasons: [String: Int] = [:]
         /// What the last sync never queued from this folder, by reason (the crawl's `leftOut`).
         var leftOut: [String: Int] = [:]
-        var leftOutCount: Int { leftOut.values.reduce(0, +) }
+        var omissions: OmissionGroups = [:]
+        var omittedFolders: Int {
+            omissions.values.flatMap { $0.values }.filter(\.folders).reduce(0) { $0 + $1.count }
+        }
+        var leftOutCount: Int { max(0, leftOut.values.reduce(0, +) - omittedFolders) }
         var id: String { path }
     }
 
@@ -900,13 +997,15 @@ nonisolated final class Engine: @unchecked Sendable {
     func rootSummaries(code: Bool = false) async -> [RootSummary] {
         await withCheckedContinuation { continuation in
             searchQueue.async { [self] in
-                let (unreadable, leftOut) = lock.withLock {
-                    (Set(code ? status.code.unreadableRoots : status.unreadableRoots), code ? [:] : status.leftOut)
+                let (unreadable, leftOut, omissions) = lock.withLock {
+                    (Set(code ? status.code.unreadableRoots : status.unreadableRoots),
+                     code ? status.code.leftOut : status.leftOut, code ? status.code.omissions : status.omissions)
                 }
                 let store = code ? codeStore : searchStore
                 let summaries = lock.withLock { code ? codeRoots : roots }.map { root -> RootSummary in
                     var summary = RootSummary(path: root.path, missing: !AppSettings.isFolder(root),
                                               unreadable: unreadable.contains(root.path))
+                    summary.omissions = omissions[root.path] ?? omissions[FolderSelection.realPath(root.path)] ?? [:]
                     summary.leftOut = leftOut[root.path] ?? leftOut[FolderSelection.realPath(root.path)] ?? [:]
                     for file in (try? store?.files(under: [root.path])) ?? [] {
                         summary.files += 1
@@ -917,10 +1016,16 @@ nonisolated final class Engine: @unchecked Sendable {
                             summary.indexed += 1
                             summary.unfinished += 1
                         case "pending": summary.pending += 1
-                        case "failed": summary.failed += 1
                         default:
-                            summary.skipped += 1
-                            summary.skippedReasons[file.detail ?? "not read", default: 0] += 1
+                            let failed = file.state == "failed"
+                            if failed { summary.failed += 1 }
+                            if !failed {
+                                summary.skipped += 1
+                                summary.skippedReasons[file.detail ?? "not read", default: 0] += 1
+                            }
+                            let reason = (failed ? "Failed · " : "Skipped · ") + (file.detail ?? "not read")
+                            let key = OmissionBucket.extensionKey(file.path)
+                            summary.omissions[reason, default: [:]][key, default: OmissionBucket()].add(path: file.path)
                         }
                     }
                     return summary

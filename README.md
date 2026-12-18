@@ -243,3 +243,5 @@ trademarks of Apple Inc.; Windows is a trademark of Microsoft Corporation.
 ## License
 
 MIT
+
+[自定义版界面、编译与维护说明](docs/custom-maintenance-zh.md)

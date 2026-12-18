@@ -21,6 +21,12 @@ if [[ -z "${DEVELOPER_DIR:-}" && -d /Applications/Xcode.app ]]; then
   export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 fi
 
+# The macOS 27 SDK's SwiftUI State macro needs SwiftUIMacros, which may be
+# absent from Command Line Tools. Prefer the installed 26.5 SDK in that case.
+if [[ -z "${SDKROOT:-}" && ! -d /Applications/Xcode.app && -d /Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk ]]; then
+  export SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk
+fi
+
 # llama.cpp, the embedding runtime, linked into the helper (only rebuilt when its tag or patch changes).
 scripts/build-llama.sh
 
@@ -40,12 +46,21 @@ cp "$BIN_DIR/DigUpApp" "$APP/Contents/MacOS/$APP_NAME"
 # The indexing helper lives in Helpers/: next to DigUp in MacOS/ it would collide on a case-insensitive disk.
 cp "$BIN_DIR/digup" "$APP/Contents/Helpers/digup"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
-xcrun actool --compile "$APP/Contents/Resources" --platform macosx --target-device mac --minimum-deployment-target 14.0 \
-  --app-icon AppIcon --output-partial-info-plist "$(mktemp -d)/AppIcon.plist" --enable-on-demand-resources NO \
-  --development-region en "$PWD/Resources/AppIcon/AppIcon.icon" > /dev/null
-cp "$ICON" "$APP/Contents/Resources/AppIcon.icns"   # over actool's plainer fallback: ours has simplified 16 and 32 px
+# Command Line Tools alone do not include actool. Reuse the installed app's
+# compiled icon assets when available, otherwise the bundled icns is sufficient.
+if xcrun --find actool >/dev/null 2>&1; then
+  PARTIAL_DIR="$(mktemp -d)"
+  xcrun actool --compile "$APP/Contents/Resources" --platform macosx --target-device mac --minimum-deployment-target 14.0 \
+    --app-icon AppIcon --output-partial-info-plist "$PARTIAL_DIR/AppIcon.plist" --enable-on-demand-resources NO \
+    --development-region en "$PWD/Resources/AppIcon/AppIcon.icon" > /dev/null
+  rm -rf "$PARTIAL_DIR"
+elif [[ -f /Applications/DigUp.app/Contents/Resources/Assets.car ]]; then
+  cp /Applications/DigUp.app/Contents/Resources/Assets.car "$APP/Contents/Resources/Assets.car"
+else
+  echo "actool unavailable; using the bundled icns icon"
+fi
+cp "$ICON" "$APP/Contents/Resources/AppIcon.icns"
 cp Resources/Acknowledgements.txt "$APP/Contents/Resources/Acknowledgements.txt"
-cp Resources/AppIcon/tray.png Resources/AppIcon/tray-dim.png Resources/AppIcon/tray-paused.png "$APP/Contents/Resources/"   # the menubar's logo
 
 # Sparkle (in-app updates): the framework in Frameworks/, where the app's runpath looks. Its XPC services are for
 # sandboxed apps and its headers for building against it: left out.

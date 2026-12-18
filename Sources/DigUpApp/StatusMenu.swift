@@ -1,46 +1,83 @@
 import AppKit
 import SwiftUI
 
-/// The menubar icon: DigUp's logo (`Resources/AppIcon/tray.svg` and its `tray*.png`, as the Windows and Linux app's tray
-/// shows it). While the model downloads or files index, the tiles are dimmed and get their color back in a sweep from
-/// the top, clockwise, as far as it has come; while indexing is paused, two bars take the D's place.
+/// A monochrome version of the four tiles and central D. The system supplies the menu bar color.
 enum StatusIcon {
-    private static let logo = picture("tray"), dimmed = picture("tray-dim"), pausedLogo = picture("tray-paused")
-
-    private static func picture(_ name: String) -> NSImage? {
-        Bundle.main.url(forResource: name, withExtension: "png").flatMap(NSImage.init(contentsOf:))
+    private static func letter(_ rect: NSRect) -> NSBezierPath {
+        let path = NSBezierPath()
+        let x = rect.minX, y = rect.minY, w = rect.width, h = rect.height
+        path.move(to: NSPoint(x: x, y: y))
+        path.line(to: NSPoint(x: x + w * 0.43, y: y))
+        path.curve(to: NSPoint(x: x + w * 0.43, y: y + h),
+                   controlPoint1: NSPoint(x: x + w * 1.19, y: y),
+                   controlPoint2: NSPoint(x: x + w * 1.19, y: y + h))
+        path.line(to: NSPoint(x: x, y: y + h))
+        path.close()
+        return path
     }
 
-    /// `update`: a newer version is waiting, a dot at the top right.
+    private static func drawLogo(paused: Bool, opacity: CGFloat) {
+        NSColor.black.withAlphaComponent(opacity).setFill()
+        for x in [CGFloat(1), 9.6] {
+            for y in [CGFloat(1), 9.6] {
+                NSBezierPath(roundedRect: NSRect(x: x, y: y, width: 7.4, height: 7.4),
+                             xRadius: 1.5, yRadius: 1.5).fill()
+            }
+        }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current?.compositingOperation = .clear
+        letter(NSRect(x: 5.8, y: 4.6, width: 7.8, height: 8.8)).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        NSColor.black.withAlphaComponent(opacity).setFill()
+        if paused {
+            for x in [CGFloat(7), 10] {
+                NSBezierPath(roundedRect: NSRect(x: x, y: 6, width: 1.8, height: 6),
+                             xRadius: 0.6, yRadius: 0.6).fill()
+            }
+        } else {
+            let d = letter(NSRect(x: 6.7, y: 5.6, width: 6.1, height: 6.8))
+            d.append(letter(NSRect(x: 8.3, y: 7.2, width: 3, height: 3.6)))
+            d.windingRule = .evenOdd
+            d.fill()
+        }
+    }
+
+    /// Progress fills clockwise from the top. A separated dot marks an available update.
     static func image(progress: Double?, paused: Bool = false, update: Bool = false) -> NSImage {
-        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
             if paused {
-                pausedLogo?.draw(in: rect)
+                drawLogo(paused: true, opacity: 1)
             } else if let progress {
-                dimmed?.draw(in: rect)
-                NSGraphicsContext.saveGraphicsState()
-                let center = NSPoint(x: rect.midX, y: rect.midY)
-                let reached = NSBezierPath()
-                reached.move(to: center)
-                reached.appendArc(withCenter: center, radius: rect.width, startAngle: 90,
-                                  endAngle: 90 - 360 * min(1, max(0, progress)), clockwise: true)
-                reached.close()
-                reached.addClip()
-                logo?.draw(in: rect)
-                NSGraphicsContext.restoreGraphicsState()
+                drawLogo(paused: false, opacity: 0.3)
+                let fraction = min(1, max(0, progress))
+                if fraction >= 1 {
+                    drawLogo(paused: false, opacity: 1)
+                } else if fraction > 0 {
+                    NSGraphicsContext.saveGraphicsState()
+                    let center = NSPoint(x: 9, y: 9)
+                    let sweep = NSBezierPath()
+                    sweep.move(to: center)
+                    sweep.appendArc(withCenter: center, radius: 25, startAngle: 90,
+                                    endAngle: 90 - 360 * fraction, clockwise: true)
+                    sweep.close()
+                    sweep.addClip()
+                    drawLogo(paused: false, opacity: 1)
+                    NSGraphicsContext.restoreGraphicsState()
+                }
             } else {
-                logo?.draw(in: rect)
+                drawLogo(paused: false, opacity: 1)
             }
             if update {
-                // Cut a gap around it, so it reads as a dot on the logo and not part of it.
+                NSGraphicsContext.saveGraphicsState()
                 NSGraphicsContext.current?.compositingOperation = .clear
-                NSBezierPath(ovalIn: NSRect(x: 11.5, y: 11.5, width: 7, height: 7)).fill()
-                NSGraphicsContext.current?.compositingOperation = .sourceOver
-                NSColor.systemRed.setFill()
-                NSBezierPath(ovalIn: NSRect(x: 12.75, y: 12.75, width: 4.5, height: 4.5)).fill()
+                NSBezierPath(ovalIn: NSRect(x: 11, y: 11, width: 7, height: 7)).fill()
+                NSGraphicsContext.restoreGraphicsState()
+                NSColor.black.setFill()
+                NSBezierPath(ovalIn: NSRect(x: 12.4, y: 12.4, width: 4.2, height: 4.2)).fill()
             }
             return true
         }
+        image.isTemplate = true
         image.accessibilityDescription = "DigUp"
         return image
     }
@@ -54,6 +91,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     var onSearch: () -> Void = {}
     var onOpenWindow: () -> Void = {}
     var onSettings: () -> Void = {}
+    var onActivity: () -> Void = {}
     var onChooseFolders: () -> Void = {}
     var onPauseChanged: (Bool) -> Void = { _ in }
     var onCheckForUpdates: () -> Void = {}
@@ -118,6 +156,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
             search.keyEquivalentModifierMask = modifiers
         }
         menu.addItem(search)
+        menu.addItem(ActionMenuItem("Index Activity…") { [weak self] in self?.onActivity() })
         menu.addItem(ActionMenuItem("Open DigUp") { [weak self] in self?.onOpenWindow() })
         if model.hasFolders {
             menu.addItem(.separator())

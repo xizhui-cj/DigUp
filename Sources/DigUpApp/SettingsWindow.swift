@@ -265,6 +265,7 @@ private struct FolderSettings: View {
         Form {
             Section {
                 IndexProgress(model: state.model) { state.app.engine.setPaused(!state.model.status.paused) }
+                Button("View Activity…") { state.app.activityWindow.show() }
             }
             Section {
                 if let summaries = state.summaries {
@@ -503,7 +504,7 @@ private struct FolderStatusRow: View {
                      : "\(summary.indexed.formatted()) of \(summary.files.formatted()) indexed")
                     .font(.system(size: 12, weight: .medium).monospacedDigit())
                 if !states.isEmpty {
-                    if reasons.isEmpty {
+                    if reasons.isEmpty && summary.omissions.isEmpty {
                         Text(states).font(.system(size: 11)).foregroundStyle(.secondary)
                     } else {
                         Button { showingReasons.toggle() } label: {
@@ -517,12 +518,8 @@ private struct FolderStatusRow: View {
                         .buttonStyle(.plain)
                         .help("Why some files aren't searchable")
                         .popover(isPresented: $showingReasons, arrowEdge: .bottom) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                ForEach(reasons, id: \.self) { Text($0) }
-                            }
-                            .font(.system(size: 12))
-                            .padding(12)
-                            .frame(maxWidth: 360, alignment: .leading)
+                            OmissionDetails(groups: summary.omissions, fallback: reasons)
+
                         }
                     }
                 }
@@ -543,7 +540,8 @@ private struct FolderStatusRow: View {
             ? "\(summary.unfinished.formatted()) long \(summary.unfinished == 1 ? "file" : "files") to finish" : nil,
          summary.skipped > 0 ? "\(summary.skipped.formatted()) skipped" : nil,
          summary.failed > 0 ? "\(summary.failed.formatted()) couldn't be read" : nil,
-         summary.leftOutCount > 0 ? "\(summary.leftOutCount.formatted()) not read" : nil].compactMap { $0 }
+         summary.leftOutCount > 0 ? "\(summary.leftOutCount.formatted()) not read" : nil,
+         summary.omittedFolders > 0 ? "\(summary.omittedFolders.formatted()) folders unopened" : nil].compactMap { $0 }
             .joined(separator: " · ")
     }
 
@@ -799,5 +797,89 @@ private struct PathButton: View {
         }
         .buttonStyle(.plain)
         .help("Show in Finder")
+    }
+}
+
+private struct OmissionDetails: View {
+    let groups: OmissionGroups
+    let fallback: [String]
+
+    private var reasons: [String] {
+        groups.keys.sorted {
+            let a = groups[$0, default: [:]].values.reduce(0) { $0 + $1.count }
+            let b = groups[$1, default: [:]].values.reduce(0) { $0 + $1.count }
+            return a == b ? $0 < $1 : a > b
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                if groups.isEmpty {
+                    ForEach(fallback, id: \.self) { Text($0) }
+                } else {
+                    ForEach(reasons, id: \.self) { reason in
+                        OmissionReason(reason: reason, buckets: groups[reason] ?? [:])
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+        }
+        .font(.system(size: 12))
+        .frame(width: 360, height: 280)
+    }
+}
+
+private struct OmissionReason: View {
+    let reason: String
+    let buckets: [String: OmissionBucket]
+    @State private var showAll = false
+
+    private var types: [String] {
+        buckets.keys.sorted {
+            let a = buckets[$0]?.count ?? 0, b = buckets[$1]?.count ?? 0
+            return a == b ? $0 < $1 : a > b
+        }
+    }
+
+    private var title: String {
+        switch reason {
+        case "code or data file": "Code and data files"
+        case "other type": "Unsupported file types"
+        case "inside a code project": "Files inside code projects"
+        case "folders developer folder": "Developer folders"
+        case "folders cache folder": "Cache folders"
+        case "folders excluded folder": "Excluded folders"
+        default: reason
+        }
+    }
+
+    var body: some View {
+        DisclosureGroup {
+            ForEach(showAll ? types : Array(types.prefix(5)), id: \.self) { type in
+                if let bucket = buckets[type] {
+                    DisclosureGroup("\(type) · \(bucket.count.formatted()) \(bucket.folders ? "folders" : "files")") {
+                        ForEach(bucket.paths, id: \.self) { path in
+                            Button {
+                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                            } label: {
+                                Text(tildePath(path)).lineLimit(2).truncationMode(.middle)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Show in Finder")
+                        }
+                    }
+                }
+            }
+            if types.count > 5 {
+                Button(showAll ? "Show fewer types" : "Show all \(types.count) types") { showAll.toggle() }
+                    .buttonStyle(.link)
+            }
+        } label: {
+            let count = buckets.values.reduce(0) { $0 + $1.count }
+            let unit = buckets.values.contains(where: \.folders) ? "folders" : "files"
+            Text("\(title) · \(count.formatted()) \(unit)")
+        }
     }
 }
