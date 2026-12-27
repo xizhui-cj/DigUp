@@ -83,6 +83,8 @@ public final class Indexer {
 
     public var workerIsRunning: Bool { worker != nil }
 
+    private var omissions = OmissionSnapshot()
+
     // MARK: Sync
 
     /// Crawls `roots` and reconciles the index: new files are queued, changed ones re-queued, moved ones re-pathed
@@ -103,7 +105,10 @@ public final class Indexer {
                     .max(by: { $0.path.count < $1.path.count }) else { continue }
                 var isDirectory: ObjCBool = false
                 let exists = FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
-                let scopePath = exists && isDirectory.boolValue ? path : (path as NSString).deletingLastPathComponent
+                // A marker directory changes how its siblings are indexed. Never widen past a chosen root.
+                let marker = path != root.path && Rules.isProjectMarker((path as NSString).lastPathComponent)
+                let scopePath = exists && isDirectory.boolValue && !marker
+                    ? path : (path as NSString).deletingLastPathComponent
                 guard FolderSelection.isInside(scopePath, root.path) || scopePath == root.path else { continue }
                 selected.insert(scopePath)
             }
@@ -121,7 +126,11 @@ public final class Indexer {
         } ?? roots
         let crawl = Crawler.crawl(walkRoots, options: options, chosenRoots: roots)
         let pathsToReconcile = scopes?.map(\.path) ?? roots.map(\.path)
-        guard !pathsToReconcile.isEmpty else { return SyncSummary(crawl: crawl) }
+        var summary = SyncSummary(crawl: crawl)
+        guard !pathsToReconcile.isEmpty else {
+            omissions.update(&summary.crawl, roots: roots, scopes: scopes)
+            return summary
+        }
         let existing = try store.files(under: pathsToReconcile)
         var byPath: [String: FileRecord] = [:]
         var byInode: [String: FileRecord] = [:]
@@ -131,7 +140,6 @@ public final class Indexer {
         }
         let seen = Set(crawl.candidates.map(\.path))
         var movedFrom = Set<String>()
-        var summary = SyncSummary(crawl: crawl)
         try store.db.transaction {
             for file in crawl.candidates {
                 if let row = byPath[file.path] {
@@ -162,6 +170,7 @@ public final class Indexer {
                 summary.removed += 1
             }
         }
+        omissions.update(&summary.crawl, roots: roots, scopes: scopes)
         return summary
     }
 

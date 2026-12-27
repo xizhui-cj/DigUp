@@ -13,6 +13,8 @@ p = argparse.ArgumentParser()
 p.add_argument('binary', type=Path)
 p.add_argument('--models', type=Path, required=True, help='disposable model directory')
 p.add_argument('--out', type=Path, required=True)
+p.add_argument('--check-omissions', action='store_true',
+               help='verify complete per-root omission counts and examples after partial syncs')
 a = p.parse_args()
 exe = a.binary.resolve(strict=True)
 models = a.models.resolve(strict=True)
@@ -32,7 +34,8 @@ with a.out.open('x') as log, tempfile.TemporaryDirectory(dir=a.out.parent.resolv
     one, two, code = left/'1.txt', right/'2.txt', repo/'demo.py'
     one.write_text('quartz alpha')
     two.write_text('silver beta')
-    (right/'omitted.zzzunknown').write_text('unsupported')
+    omitted = right/'omitted.zzzunknown'
+    omitted.write_text('unsupported')
     code.write_text('def first_probe():\n    return 123\n')
     env = dict(HOME=tmp, TMPDIR=tmp, CFFIXED_USER_HOME=tmp, PATH=os.environ['PATH'],
                DIGUP_MODELS=str(models), DIGUP_DEVICE='cpu')
@@ -63,17 +66,61 @@ with a.out.open('x') as log, tempfile.TemporaryDirectory(dir=a.out.parent.resolv
         with sqlite3.connect((db/(name+'.sqlite')).as_uri()+'?mode=ro',uri=True) as c:
             return {Path(path):(key,size,state) for path,key,size,state in c.execute('select path,id,size,state from files')}
 
+    def check_omissions(event, *left_paths):
+        assert not event['code'], event
+        expected = {str(right): [str(omitted)]}
+        if left_paths:
+            expected[str(left)] = sorted(map(str, left_paths))
+        counts = {root: {'other type': len(paths)} for root, paths in expected.items()}
+        groups = {root: {'other type': {'.zzzunknown': {
+            'count': len(paths), 'paths': paths, 'folders': False
+        }}} for root, paths in expected.items()}
+        actual = event['omission_groups']
+        # Directory enumeration may change example order between two scans.
+        for reasons in actual.values():
+            for buckets in reasons.values():
+                for bucket in buckets.values():
+                    bucket['paths'].sort()
+        assert event['left_out'] == counts, (event['left_out'], counts)
+        assert actual == groups, (actual, groups)
+        return event['left_out'], actual
+
     try:
         start = cycle()
         assert len(start)==2 and set(rows())=={one,two} and set(rows('code'))=={code}
+        if a.check_omissions:
+            documents, = [event for event in start if not event['code']]
+            check_omissions(documents)
         original = rows()
         one.write_text('quartz longer lecture one')
         two.write_text('silver changed elsewhere')
         partial, = cycle('sync',one)
         assert partial['changed']==1 and partial['unchanged']==0
         assert rows()[one][1]==one.stat().st_size and rows()[two]==original[two]
+        if a.check_omissions:
+            check_omissions(partial)
         full, = cycle('sync')
         assert full['changed']==1 and rows()[two][1]==two.stat().st_size
+        if a.check_omissions:
+            check_omissions(full)
+            sibling = left/'sub-other'/'keep.zzzunknown'
+            nested = left/'sub'/'added.zzzunknown'
+            sibling.parent.mkdir()
+            sibling.write_text('unsupported')
+            update, = cycle('sync', sibling)
+            check_omissions(update, sibling)
+            nested.parent.mkdir()
+            for adding in (True, False):
+                if adding:
+                    nested.write_text('unsupported')
+                else:
+                    nested.unlink()
+                expected = (sibling, nested) if adding else (sibling,)
+                update, = cycle('sync', nested)
+                snapshot = check_omissions(update, *expected)
+                reference, = cycle('sync')
+                assert snapshot == check_omissions(reference, *expected)
+            print('PASS omission counts and examples, sibling retention, full scan parity')
         dest = right/'moved.txt'
         one.rename(dest)
         move, = cycle('sync',one,dest)

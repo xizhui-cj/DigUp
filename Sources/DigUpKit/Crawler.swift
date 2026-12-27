@@ -41,6 +41,8 @@ public struct CrawlReport: Sendable {
     /// say why a folder shows fewer files than it holds.
     public var leftOut: [String: [String: Int]] = [:]
     public var omissionGroups: [String: OmissionGroups] = [:]
+    // Direct entries only. Bounded samples for a whole root cannot be subtracted after a subtree changes.
+    var omissionsByDirectory: [String: OmissionGroups] = [:]
 }
 
 /// Walks the chosen folders and applies `Rules`. Reads metadata only, never file contents (except the 600-byte
@@ -58,17 +60,27 @@ public enum Crawler {
         let fm = FileManager.default
         let home = FolderSelection.crawlPath(fm.homeDirectoryForCurrentUser.path)
         let keys = FileSystem.crawlKeys
+        let ancestorKeys = Set(keys).union([.isHiddenKey])
         var report = CrawlReport()
         var projectRoots = Set<String>()
         var repos = GitRepos()
         var found: [Candidate] = []
         var foundRoot: [String: String] = [:]   // path → the chosen folder it was found under (a folder inside
                                                 // another root would be walked twice)
+        // Overlapping selections can walk the same directory twice. Count direct omissions from one walk.
+        var omissionWalk: [String: String] = [:]
         func record(_ reason: String, path: String, under root: String, folder: Bool = false) {
             report.leftOut[root, default: [:]][reason, default: 0] += 1
             let key = folder ? "(folders)" : OmissionBucket.extensionKey(path)
             report.omissionGroups[root, default: [:]][reason, default: [:]][key, default: OmissionBucket()]
                 .add(path: path, folder: folder)
+            if chosenRoots != nil {
+                let directory = folder ? path : FolderSelection.parent(path)
+                if let first = omissionWalk[directory], first != root { return }
+                omissionWalk[directory] = root
+                report.omissionsByDirectory[directory, default: [:]][reason, default: [:]][key, default: OmissionBucket()]
+                    .add(path: path, folder: folder)
+            }
         }
         func leftOut(_ reason: String, path: String, under root: String, folder: Bool = false) {
             report.skipped[reason, default: 0] += 1
@@ -95,8 +107,9 @@ public enum Crawler {
             // Check the scope and each ancestor strictly below the selected root. Full crawls never look above it.
             while folder != context {
                 let url = URL(fileURLWithPath: folder, isDirectory: true)
-                let values = try? url.resourceValues(forKeys: Set(keys))
-                if url.lastPathComponent.hasPrefix(".") || FileSystem.isPackage(url, values)
+                let values = try? url.resourceValues(forKeys: ancestorKeys)
+                if url.lastPathComponent.hasPrefix(".") || values?.isHidden == true
+                    || FileSystem.isPackage(url, values)
                     || Rules.skipReason(forFolder: url, home: home, excluded: skips) != nil
                     || (options.code && Rules.codeSkipReason(forFolder: url) != nil) {
                     blocked = true
