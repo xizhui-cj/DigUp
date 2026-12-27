@@ -41,6 +41,8 @@ public struct CrawlReport: Sendable {
     /// say why a folder shows fewer files than it holds.
     public var leftOut: [String: [String: Int]] = [:]
     public var omissionGroups: [String: OmissionGroups] = [:]
+    // Direct entries only. Bounded samples for a whole root cannot be subtracted after a subtree changes.
+    var omissionsByDirectory: [String: OmissionGroups] = [:]
 }
 
 /// Walks the chosen folders and applies `Rules`. Reads metadata only, never file contents (except the 600-byte
@@ -53,43 +55,75 @@ public enum Crawler {
     /// gone, says no). Opening is enough: listing a cloud folder's top level could take a while.
     public static func canList(_ url: URL) -> Bool { FileSystem.canList(url.path) }
 
-    public static func crawl(_ roots: [URL], options: IndexOptions) -> CrawlReport {
+    /// `chosenRoots` preserves selection boundaries and folder-level rules when `roots` are partial walk scopes.
+    public static func crawl(_ roots: [URL], options: IndexOptions, chosenRoots: [URL]? = nil) -> CrawlReport {
         let fm = FileManager.default
-        let home = fm.homeDirectoryForCurrentUser.path
+        let home = FolderSelection.crawlPath(fm.homeDirectoryForCurrentUser.path)
         let keys = FileSystem.crawlKeys
+        let ancestorKeys = Set(keys).union([.isHiddenKey])
         var report = CrawlReport()
         var projectRoots = Set<String>()
         var repos = GitRepos()
         var found: [Candidate] = []
         var foundRoot: [String: String] = [:]   // path → the chosen folder it was found under (a folder inside
                                                 // another root would be walked twice)
+        // Overlapping selections can walk the same directory twice. Count direct omissions from one walk.
+        var omissionWalk: [String: String] = [:]
         func record(_ reason: String, path: String, under root: String, folder: Bool = false) {
             report.leftOut[root, default: [:]][reason, default: 0] += 1
             let key = folder ? "(folders)" : OmissionBucket.extensionKey(path)
             report.omissionGroups[root, default: [:]][reason, default: [:]][key, default: OmissionBucket()]
                 .add(path: path, folder: folder)
+            if chosenRoots != nil {
+                let directory = folder ? path : FolderSelection.parent(path)
+                if let first = omissionWalk[directory], first != root { return }
+                omissionWalk[directory] = root
+                report.omissionsByDirectory[directory, default: [:]][reason, default: [:]][key, default: OmissionBucket()]
+                    .add(path: path, folder: folder)
+            }
         }
         func leftOut(_ reason: String, path: String, under root: String, folder: Bool = false) {
             report.skipped[reason, default: 0] += 1
             record(reason, path: path, under: root, folder: folder)
         }
-        let rootPaths = Set(roots.map { $0.standardizedFileURL.path })
+        let chosen = (chosenRoots ?? roots).map { FolderSelection.crawlPath($0.path) }
+        let rootPaths = Set(chosen)
+        let excluded = options.excludedFolders.map(FolderSelection.crawlPath)
 
-        for root in roots.map({ $0.standardizedFileURL }) {
+        for input in roots {
+            let path = FolderSelection.crawlPath(input.path)
+            let root = URL(fileURLWithPath: path, isDirectory: true)
             if Rules.isCacheDirectory(root) {
                 report.skippedFolders["cache folder", default: 0] += 1
                 record("folders cache folder", path: root.path, under: root.path, folder: true)
                 continue
             }
-            // A folder chosen on purpose is read whole, whatever markers it holds (a home folder with its dotfiles in
-            // git, a repo of notes and pictures); the code-project rule applies to project folders found inside it.
-            if options.code { repos.enterRoot(root.path) }
-            // A skip applies inside the chosen folders that contain it: a folder chosen inside a skipped one is
-            // walked whole (`FolderSelection`). The walk reports real paths (/private/var, where the root says /var).
-            let real = FolderSelection.realPath(root.path)
-            let skips = options.excludedFolders.filter {
-                FolderSelection.isInside($0, root.path) || FolderSelection.isInside($0, real)
-            }.flatMap { [$0, FolderSelection.realPath($0)] }
+            guard let context = chosen.filter({ path == $0 || FolderSelection.isInside(path, $0) })
+                .max(by: { $0.count < $1.count }) else { continue }
+            // A selection inside an excluded folder is still searched whole. Only its own descendant skips apply.
+            let skips = excluded.filter { FolderSelection.isInside($0, context) }
+            var folder = path
+            var blocked = false
+            // Check the scope and each ancestor strictly below the selected root. Full crawls never look above it.
+            while folder != context {
+                let url = URL(fileURLWithPath: folder, isDirectory: true)
+                let values = try? url.resourceValues(forKeys: ancestorKeys)
+                if url.lastPathComponent.hasPrefix(".") || values?.isHidden == true
+                    || FileSystem.isPackage(url, values)
+                    || Rules.skipReason(forFolder: url, home: home, excluded: skips) != nil
+                    || (options.code && Rules.codeSkipReason(forFolder: url) != nil) {
+                    blocked = true
+                    break
+                }
+                if !options.code && Rules.isProjectRoot(folder) { projectRoots.insert(folder) }
+                let parent = FolderSelection.parent(folder)
+                guard parent != folder else { blocked = true; break }
+                folder = parent
+            }
+            if blocked { continue }
+            if options.code {
+                repos.enterRoot(path)
+            }
             #if os(Windows)
             guard let walker = FileSystem.walk(root) else { continue }
             #else

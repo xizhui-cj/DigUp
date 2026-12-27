@@ -43,7 +43,9 @@ extension Rules {
     public static func changeMayMatter(_ path: String, isFolder: Bool, excludedExtensions: Set<String>) -> Bool {
         let url = URL(fileURLWithPath: path)
         // Only folders with an extension can be bundles, so most changes ask the file system nothing.
-        var folder = isFolder ? url : url.deletingLastPathComponent()
+        // A project bundle itself affects siblings, even though the crawl skips its contents.
+        let marker = isProjectMarker(url.lastPathComponent)
+        var folder = isFolder && !marker ? url : url.deletingLastPathComponent()
         while folder.path != "/" {
             if !folder.pathExtension.isEmpty,
                (try? folder.resourceValues(forKeys: [.isPackageKey]))?.isPackage == true {
@@ -51,7 +53,7 @@ extension Rules {
             }
             folder.deleteLastPathComponent()
         }
-        if isFolder { return true }
+        if isFolder || marker { return true }
         var options = IndexOptions()
         options.excludedExtensions = excludedExtensions
         if case .index = classify(url, type: UTType(filenameExtension: url.pathExtension), options: options) {

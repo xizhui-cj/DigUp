@@ -15,7 +15,7 @@ public enum Rules {
     ]
 
     /// Any of these in a folder makes it a code project, where only screenshots are indexed.
-    static let projectMarkers = [
+    static let projectMarkers: Set<String> = [
         ".git", "package.json", "Package.swift", "pyproject.toml", "setup.py", "requirements.txt", "Cargo.toml",
         "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "Gemfile", "composer.json", "CMakeLists.txt",
     ]
@@ -171,11 +171,13 @@ public enum Rules {
         return (try? handle.read(upToCount: signature.count)) == signature
     }
 
+    static func isProjectMarker(_ name: String) -> Bool {
+        projectMarkers.contains(name) || projectBundleExtensions.contains((name as NSString).pathExtension)
+    }
+
     static func isProjectRoot(_ folder: String) -> Bool {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder) else { return false }
-        let set = Set(names)
-        return projectMarkers.contains(where: set.contains)
-            || names.contains { projectBundleExtensions.contains(($0 as NSString).pathExtension) }
+        return names.contains(where: isProjectMarker)
     }
 
     static let cameraPrefixes = ["img", "dsc", "pxl", "mvimg", "vid", "gopr", "dji", "photo", "whatsapp", "screenshot"]
