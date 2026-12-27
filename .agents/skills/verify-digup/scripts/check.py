@@ -39,6 +39,8 @@ def run(*args, cwd=None, offline=False, error=False, raw=False, program=binary):
         print(json.dumps(dict(argv=argv, cwd=str(cwd or root), offline=offline,
                               exit=result.returncode, stdout=result.stdout, stderr=result.stderr),
                          ensure_ascii=False), file=f)
+    if isinstance(error, str):
+        return result.returncode > 0 and error in result.stderr.lower() and result.stdout == ''
     if error:
         return result.returncode > 0 and bool(result.stderr.strip())
     if result.returncode:
@@ -86,19 +88,55 @@ def extended():
     check('show path', lambda: run('show',weak,offline=True)[0]['text'].strip() == weak.read_text().strip())
     check('show missing id', lambda: run('show','987654321',offline=True,error=True))
     check('missing in value', lambda: run('search','moonquartz','--in',error=True,raw=True,offline=True))
-    def by_id(code, qualified):
-        flags = ['--code'] if code else []
-        hit = keyword(*flags,'--text')[0]
-        rows = run('show',hit['segment_id'],*(flags if qualified else []),offline=True)
-        return len(rows)==1 and all(rows[0][k]==hit[k] for k in ['path','text','segment_id'])
-    check('document id',lambda: by_id(False,True))
-    check('code id qualified',lambda: by_id(True,True))
-    check('code id plain round trip',lambda: by_id(True,False))
+    def same_segment(row, hit):
+        return all(row[k] == hit[k] for k in ['path','text','segment_id','segment_ref'])
+
+    def by_id(path, store, *flags, qualified=False):
+        hit = keyword('--code' if store == 'code' else '--all','--in',path,'--text')[0]
+        number = hit['segment_id']
+        if type(number) is not int or hit['segment_ref'] != f'{store}:{number}':
+            return False
+        rows = run('show',hit['segment_ref'] if qualified else number,*flags,offline=True)
+        return paths(rows) == [path] and same_segment(rows[0],hit)
+
+    check('document id',lambda: by_id(strong,'main'))
+    check('code id qualified',lambda: by_id(source,'code','--code'))
+    check('main reference',lambda: by_id(weak,'main',qualified=True))
+    check('code reference',lambda: by_id(source,'code',qualified=True))
+
+    def collision():
+        document = keyword('--in',weak,'--text')[0]
+        code = keyword('--code','--text')[0]
+        number = code['segment_id']
+        rejected = run('show',number,offline=True,error='ambiguous')
+        plain = run('show',number,offline=True,error='ambiguous',raw=True)
+        rows = run('show',number,'--all',offline=True)
+        return (number == document['segment_id'] and rejected and plain
+                and paths([document,code]) == [weak,source] and len(rows) == 2
+                and all(any(same_segment(row,hit) for row in rows) for hit in [document,code]))
+    check('ambiguous id and explicit all',collision)
+    def numeric_filename():
+        number = keyword('--code')[0]['segment_id']
+        (root/str(number)).write_text('unindexed numeric filename')
+        return run('show',number,offline=True,error='ambiguous')
+    check('numeric filename cannot shadow id', numeric_filename)
     check('folder status',lambda: run('status','--in',left,offline=True)['segments']==1)
     check('file status',lambda: run('status','--in',weak,offline=True)['segments']==1)
-    check('combined status',lambda: sorted(x['segments'] for x in run('status','--all',offline=True))==[1,2])
+    check('code file status',lambda: run('status','--code','--in',source,offline=True)['segments']==1)
+    def combined_status(main, code, *flags):
+        rows = run('status','--all',*flags,offline=True)
+        return len(rows)==2 and {Path(r['index']).name:r['segments'] for r in rows} == {
+            'index.sqlite': main, 'code.sqlite': code}
+    check('combined status',lambda: combined_status(2,1))
+    check('code only status',lambda: combined_status(0,1,'--in',source))
+    check('mixed status',lambda: combined_status(1,1,'--in',weak,'--in',source))
+    check('folder and file status',lambda: combined_status(2,0,'--in',left,'--in',strong))
     check('BM25 first',lambda: paths(keyword('-n',1))==[strong])
-    check('all preserves top result',lambda: paths(keyword('--all','-n',1))==paths(keyword('--all','-n',2))[:1])
+    def ranking(expected, *flags):
+        results = [paths(keyword('--all',*flags,'-n',n)) for n in (1,2,3)]
+        return results == [expected[:n] for n in (1,2,3)]
+    check('all preserves top result',lambda: ranking([strong,weak,source]))
+    check('equal scores across stores',lambda: ranking([strong,source,weak],'--word-weight',2))
     def threshold():
         args = ['search','moonquartz violetstone','--keyword','--all']
         rows = run(*args,offline=True)

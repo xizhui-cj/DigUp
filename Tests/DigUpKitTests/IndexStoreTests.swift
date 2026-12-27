@@ -65,6 +65,39 @@ import WinSDK
         #expect(try store.pendingCount() == 2)
     }
 
+    @Test func searchScopeCountsExactFilesAndFoldersWithoutOverlap() throws {
+        let store = try IndexStore(directory: folder)
+        let id = try store.insert(file("/a/x.png", inode: 1))
+        try store.addSegment(file: id, kind: .image, modality: .image, vector: [1, 0])
+        try store.finish(id, state: "partial", info: ["read_to": "2", "read_end": "5"])
+        try store.insert(file("/a/x.png.bak", inode: 2))
+        try store.insert(file("/b/y.png", inode: 3))
+
+        store.setSearchScope(["/a/x.png"])
+        let counts = try store.counts()
+        #expect(counts.byKindAndState == ["image": ["partial": 1]])
+        #expect(counts.segments == 1 && counts.vectors == 1)
+        #expect(counts.unfinished == 1 && counts.left == 3)
+
+        store.setSearchScope(["/a/x.png", "/b", "/b/y.png"])
+        #expect(try store.counts().byKindAndState == ["image": ["partial": 1, "pending": 1]])
+        store.scope = ["/a/x.png"]
+        #expect(try store.counts().byKindAndState.isEmpty)
+    }
+
+    #if !os(Windows)
+    @Test func searchScopeCountsFileThroughSymlink() throws {
+        let store = try IndexStore(directory: folder)
+        let target = folder.appendingPathComponent("original.png")
+        let alias = folder.appendingPathComponent("alias.png")
+        try Data().write(to: target)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: target)
+        try store.insert(file(FolderSelection.realPath(target.path), inode: 1))
+        store.setSearchScope([alias.path])
+        #expect(try store.counts().byKindAndState == ["image": ["pending": 1]])
+    }
+    #endif
+
     @Test func aFileTheHelperStoppedOnIsNotReadAgain() throws {
         let store = try IndexStore(directory: folder)
         try store.insert(file("/a/stuck.pdf", inode: 1))
