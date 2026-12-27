@@ -34,14 +34,29 @@ public final class IndexStore {
     /// When set, `pending`, `pendingCount` and `counts` see only files under these folders: the app's helper sets the
     /// folders that are connected right now, so files on an unplugged drive neither fail nor count as waiting.
     public var scope: [String]? {
-        didSet {
-            guard let scope else { (scopeSQL, scopeValues) = ("", []); return }
-            let ranges = scope.flatMap(Self.pathRanges(under:))
-            scopeSQL = ranges.isEmpty ? " AND 0"
-                : " AND (" + ranges.map { _ in "(path >= ? AND path < ?)" }.joined(separator: " OR ") + ")"
-            scopeValues = ranges.flatMap { [SQLValue.text($0.from), .text($0.to)] }
+        get { scopedPaths }
+        set { setScope(newValue, includeExactPaths: false) }
+    }
+
+    /// CLI status uses the same targets as search, including individual files.
+    public func setSearchScope(_ paths: [String]?) {
+        setScope(paths.map(FolderSelection.searchTargets(for:)), includeExactPaths: true)
+    }
+
+    private func setScope(_ paths: [String]?, includeExactPaths: Bool) {
+        scopedPaths = paths
+        guard let paths else { (scopeSQL, scopeValues) = ("", []); return }
+        let ranges = paths.flatMap(Self.pathRanges(under:))
+        let clause = includeExactPaths ? "path = ? OR (path >= ? AND path < ?)" : "(path >= ? AND path < ?)"
+        scopeSQL = ranges.isEmpty ? " AND 0"
+            : " AND (" + ranges.map { _ in clause }.joined(separator: " OR ") + ")"
+        scopeValues = ranges.flatMap { range -> [SQLValue] in
+            let bounds: [SQLValue] = [.text(range.from), .text(range.to)]
+            return includeExactPaths ? [.text(range.path)] + bounds : bounds
         }
     }
+
+    private var scopedPaths: [String]?
     private var scopeSQL = ""
     private var scopeValues: [SQLValue] = []
 
@@ -50,13 +65,13 @@ public final class IndexStore {
     /// /private/var, and decomposes a name with accents or Hangul that the disk keeps precomposed ("Café", Google
     /// Drive's "내 드라이브"). Swift's `==` takes those for the same folder; SQLite compares bytes. So: a range for the
     /// folder as given, and one for its real path when that's spelled differently.
-    static func pathRanges(under folder: String) -> [(from: String, to: String)] {
+    static func pathRanges(under folder: String) -> [(path: String, from: String, to: String)] {
         var spellings = [folder]
         let real = FolderSelection.realPath(folder)
         if !real.utf8.elementsEqual(folder.utf8) { spellings.append(real) }
         return spellings.map { path in
             let prefix = path.hasSuffix("/") ? path : path + "/"
-            return (prefix, prefix + "\u{10FFFF}")
+            return (path, prefix, prefix + "\u{10FFFF}")
         }
     }
 

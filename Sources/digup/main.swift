@@ -18,7 +18,8 @@ let usage = """
                               [--text] [-n 10] [--json]
                                               "code: <words>" or --code searches the code index; --all searches both
       digup show <segment-id | file>... [--code | --all] [--json]
-                                              read the full indexed text of a matched segment or file
+                                              read by main:ID, code:ID, unambiguous numeric ID, or file path
+                                              use ./42 to read a file named 42
       digup status [--code | --all] [--in DIR]... [--here] [--json]
                                               what's in the index
       digup speed [--model [--if-needed] [--when-quiet S] [--tries N]] [--json]
@@ -403,6 +404,14 @@ func queryVectors(_ queries: [String], store: IndexStore, searcher: Searcher,
     return try worker.embedTexts(queries.map(prompt))
 }
 
+private extension Searcher {
+    var referencePrefix: String { isCode ? "code:" : "main:" }
+
+    func reference(_ id: Int64) -> String {
+        referencePrefix + String(id)
+    }
+}
+
 func search(_ args: Arguments) throws {
     var query = args.positional.joined(separator: " ")
     guard !query.isEmpty else { throw CLIError("search for what?") }
@@ -456,8 +465,11 @@ func search(_ args: Arguments) throws {
                 limit: limit, zGate: args.zGate, wordWeight: args.wordWeight)
             pairedHits.append(contentsOf: codeHits.map { ($0, codeSearcher) })
         }
+        // Match Searcher's BM25 tie-break. Stable sorting keeps each store's
+        // remaining ties in order and puts main before code for equal ranks.
         pairedHits.sort { a, b in
-            a.hit.score != b.hit.score ? a.hit.score > b.hit.score : a.hit.segmentID < b.hit.segmentID
+            if a.hit.score != b.hit.score { return a.hit.score > b.hit.score }
+            return (a.hit.keywordRank ?? .max) < (b.hit.keywordRank ?? .max)
         }
         if pairedHits.count > limit {
             pairedHits = Array(pairedHits.prefix(limit))
@@ -488,7 +500,9 @@ func search(_ args: Arguments) throws {
     if args.flags.contains("--json") {
         let rows = pairedHits.enumerated().map { index, entry in
             let fullText = args.wantText ? (try? entry.searcher.text(ofSegment: entry.hit.segmentID)) : nil
-            return hitFields(entry.hit, strong: index < strongCutoff, text: fullText)
+            var fields = hitFields(entry.hit, strong: index < strongCutoff, text: fullText)
+            fields["segment_ref"] = entry.searcher.reference(entry.hit.segmentID)
+            return fields
         }
         let data = try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted, .sortedKeys])
         print(String(data: data, encoding: .utf8) ?? "[]")
@@ -500,7 +514,7 @@ func search(_ args: Arguments) throws {
         let why = [
             hit.z.map { String(format: "z %.1f", $0) },
             hit.keywordRank.map { "words #\($0)" },
-            "seg \(hit.segmentID)",
+            "seg \(entry.searcher.reference(hit.segmentID))",
         ].compactMap { $0 }.joined(separator: ", ")
         let place = location(hit)
         print("\(lpad("\(rank + 1)", 2)). \(pad(hit.kind.rawValue, 10)) \((hit.path as NSString).lastPathComponent)"
@@ -544,55 +558,51 @@ func show(_ args: Arguments) throws {
         }
     }
 
-    var results: [SegmentDetail] = []
+    var results: [(detail: SegmentDetail, ref: String)] = []
     for raw in args.positional {
-        let expanded = (raw as NSString).expandingTildeInPath
-        if let id = Int64(raw), !FileManager.default.fileExists(atPath: expanded) {
-            var matched = false
-            for searcher in searchers {
+        let prefix = ["code:", "main:"].first { raw.hasPrefix($0) }
+        let number = raw.dropFirst(prefix?.count ?? 0)
+        if let id = Int64(number) {
+            let start = results.count
+            for searcher in searchers where prefix == nil || prefix == searcher.referencePrefix {
                 if let detail = try searcher.segment(id: id) {
-                    results.append(detail)
-                    matched = true
-                    if !args.all { break }
+                    results.append((detail, searcher.reference(id)))
                 }
             }
-            if !matched {
-                throw CLIError("no segment \(id)")
+            guard results.count > start else { throw CLIError("no segment \(raw)") }
+            if results.count > start + 1 && !args.all {
+                throw CLIError("ambiguous segment \(id): use main:\(id) or code:\(id)")
             }
         } else {
-            let absPath = URL(fileURLWithPath: expanded).standardizedFileURL.path
-            let candidates = FolderSelection.searchTargets(for: [absPath])
-            var matched = false
+            let absPath = Arguments.folderURL(raw).path
+            let start = results.count
             for searcher in searchers {
-                for candidate in candidates {
-                    let segs = try searcher.segments(ofFile: candidate)
-                    if !segs.isEmpty {
-                        results.append(contentsOf: segs)
-                        matched = true
-                        break
-                    }
-                }
-                if matched && !args.all { break }
+                let segments = try searcher.segments(ofFile: absPath)
+                results += segments.map { ($0, searcher.reference($0.segmentID)) }
+                if !segments.isEmpty && !args.all { break }
             }
-            if !matched {
-                throw CLIError("file not in index: \(raw)")
-            }
+            guard results.count > start else { throw CLIError("file not in index: \(raw)") }
         }
     }
 
     if args.flags.contains("--json") {
-        let rows = results.map(segmentFields)
+        let rows = results.map { result in
+            var fields = segmentFields(result.detail)
+            fields["segment_ref"] = result.ref
+            return fields
+        }
         let data = try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted, .sortedKeys])
         print(String(data: data, encoding: .utf8) ?? "[]")
         return
     }
 
-    for (idx, detail) in results.enumerated() {
+    for (idx, result) in results.enumerated() {
+        let detail = result.detail
         if idx > 0 { print("") }
         let place = location(detail.segment, loc: detail.loc, locEnd: detail.locEnd)
         print("\(detail.kind.rawValue)  \(tilde(detail.path))"
               + (place.isEmpty ? "" : "  [\(place)]")
-              + "   (seg \(detail.segmentID), \(detail.segment.rawValue))")
+              + "   (seg \(result.ref), \(detail.segment.rawValue))")
         if let text = detail.text, !text.isEmpty {
             printSegmentText(text, segment: detail.segment, loc: detail.loc, indent: "  ")
         } else {
@@ -640,14 +650,14 @@ func printStoreStatus(_ store: IndexStore) throws {
 }
 
 func status(_ args: Arguments) throws {
-    let resolvedScope = args.scopePaths.map(FolderSelection.searchTargets(for:))
+    let scope = args.scopePaths
     if args.all {
         var stores: [IndexStore] = [try IndexStore(directory: args.indexFolder, file: IndexStore.mainFile)]
         let codeURL = args.indexFolder.appendingPathComponent(IndexStore.codeFile)
         if FileManager.default.fileExists(atPath: codeURL.path) {
             stores.append(try IndexStore(directory: args.indexFolder, file: IndexStore.codeFile))
         }
-        for store in stores { store.scope = resolvedScope }
+        for store in stores { store.setSearchScope(scope) }
         if args.flags.contains("--json") {
             let rows = try stores.map(statusFields)
             let data = try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted, .sortedKeys])
@@ -662,7 +672,7 @@ func status(_ args: Arguments) throws {
     }
 
     let store = try args.store()
-    store.scope = resolvedScope
+    store.setSearchScope(scope)
     if args.flags.contains("--json") {
         let dict = try statusFields(store)
         let data = try JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted, .sortedKeys])

@@ -35,7 +35,7 @@ digup search "tax receipt" --kind pdf,doc --text -n 5
 digup search --all "sqlite wal checkpoint" --text -n 10
 
 # 6. Inspect full stored text of a segment ID or all segments of a file
-digup show 48219
+digup show code:48219
 digup show Sources/DigUpKit/Searcher.swift
 
 # 7. Check index health and whether the current repo is indexed
@@ -78,8 +78,8 @@ digup status --code --here
 
 Fetches the full stored text and metadata for one or more segment IDs (`seg <id>` from search output) or file paths without loading the embedding model or vectors.
 
-- Checks `index.sqlite` then `code.sqlite` automatically unless `--code` or `--all` is specified.
-- Supports `--json` for structured output (`segment_id`, `kind`, `segment`, `path`, `loc`, `loc_end`, `excerpt`, `text`).
+- Pass the exact `segment_ref` from search, e.g. `main:2` or `code:2`. Bare numeric IDs shared by both indexes are rejected. Use `--all` to request both or `--code` for code only. Use ./ for filenames resembling references.
+- Supports `--json` for structured output (`segment_ref`, `segment_id`, `kind`, `segment`, `path`, `loc`, `loc_end`, `excerpt`, `text`).
 
 ### `digup status [--code | --all] [--in <path> | --here] [--json]`
 
@@ -111,6 +111,7 @@ When `--json` is passed to `digup search`, each element in the returned array ha
   "score": 3.551,
   "segment": "lines",
   "segment_id": 217121,
+  "segment_ref": "code:217121",
   "size": 24190,
   "strong": true,
   "text": "public func search(...)",
@@ -128,4 +129,5 @@ When `--json` is passed to `digup search`, each element in the returned array ha
 - `z`: Standard deviations above the index mean cosine similarity for this query (`z >= 2.5` is meaningful; `z >= 4.0` is a strong semantic match).
 - `keyword_rank`: 1-based BM25 / symbol-lookup rank if matched by words (omitted for pure semantic matches).
 - `strong`: `true` if `score >= 0.5 * top_score`.
-- `segment_id`: Segment ID (`seg <id>` in text output) that can be passed to `digup show <segment_id>`.
+- `segment_id`: Numeric ID local to one index.
+- `segment_ref`: Store-qualified reference for `digup show <segment_ref>`.
