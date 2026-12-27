@@ -15,3 +15,16 @@ Preconditions: a Release CLI, both GGUF files and fresh scratch paths.
 
 ## Gotchas
 Never give index a real database. Sync can remove entries outside the selected roots. This small fixture verifies final visible state, not watcher efficiency or full migration coverage.
+
+## Partial sync (#114)
+
+Use an isolated build of the verify/pr114-local-sync branch. First run the Release suite. VerifyPartialSyncTests compares independent full and partial stores after moves, stale events, project markers and dataset thresholds. ScopeEdge114Tests records live differences from full scans. Keep unexpected differences visible. On the original upstream PR, omit the comparison of FileRecord.detail, which was added later.
+
+In a new proof directory use a disposable model copy and an absolute path to this skill's scripts directory. The Python helper uses a private HOME, TMPDIR and --index, creates its own demo Git repo and compares SQLite rows between commands.
+
+```sh
+"$RUNNER/partial.py" .build/release/digup --models "$MODELS" --out "$PROOF/sync.log"
+DIGUP_BENCH_114=1 swift test -c release --skip-build --filter Sync114Benchmark
+```
+
+Require idle after every request and a successful shutdown. Compare the main sync events' left_out and omission_groups for B at startup, after A-only sync and after plain sync. Report lost statistics separately from file integrity. For the benchmark require 16 BENCH114 rows and one passed benchmark. Each arm must reconcile one change and retain 7,000 rows. Report warm metadata sync time only. The service probe sends commands directly and cannot establish which paths the OS actually reports.
