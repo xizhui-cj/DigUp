@@ -1007,25 +1007,19 @@ nonisolated final class Engine: @unchecked Sendable {
                                               unreadable: unreadable.contains(root.path))
                     summary.omissions = omissions[root.path] ?? omissions[FolderSelection.realPath(root.path)] ?? [:]
                     summary.leftOut = leftOut[root.path] ?? leftOut[FolderSelection.realPath(root.path)] ?? [:]
-                    for file in (try? store?.files(under: [root.path])) ?? [] {
-                        summary.files += 1
-                        summary.kinds[file.kind, default: 0] += 1
-                        switch file.state {
-                        case "done": summary.indexed += 1
-                        case "partial":
-                            summary.indexed += 1
-                            summary.unfinished += 1
-                        case "pending": summary.pending += 1
-                        default:
-                            let failed = file.state == "failed"
-                            if failed { summary.failed += 1 }
-                            if !failed {
-                                summary.skipped += 1
-                                summary.skippedReasons[file.detail ?? "not read", default: 0] += 1
+                    if let counts = try? store?.fileSummary(under: root.path) {
+                        (summary.files, summary.indexed, summary.pending) =
+                            (counts.files, counts.indexed, counts.pending)
+                        (summary.failed, summary.skipped, summary.unfinished) =
+                            (counts.failed, counts.skipped, counts.unfinished)
+                        summary.kinds = counts.kinds
+                        summary.skippedReasons = counts.skippedReasons
+                        if counts.failed + counts.skipped > 0 {
+                            for file in (try? store?.omissionRecords(under: root.path)) ?? [] {
+                                let reason = (file.state == "failed" ? "Failed · " : "Skipped · ") + (file.detail ?? "not read")
+                                let key = OmissionBucket.extensionKey(file.path)
+                                summary.omissions[reason, default: [:]][key, default: OmissionBucket()].add(path: file.path)
                             }
-                            let reason = (failed ? "Failed · " : "Skipped · ") + (file.detail ?? "not read")
-                            let key = OmissionBucket.extensionKey(file.path)
-                            summary.omissions[reason, default: [:]][key, default: OmissionBucket()].add(path: file.path)
                         }
                     }
                     return summary
