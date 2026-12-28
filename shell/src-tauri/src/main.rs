@@ -77,6 +77,9 @@ struct Shell {
     panel_placement: Mutex<Option<PanelPlacement>>,
     /// The panel's height in logical pixels, as `panel_height` last reported it (the field alone at first).
     panel_height_logical: Mutex<f64>,
+    /// Generation of the panel height animation: each animation takes the next number, and a thread whose
+    /// number is no longer current stops without writing the panel's place or size again.
+    panel_height_generation: AtomicUsize,
     search: SearchService,
     index: IndexService,
     model: ModelDownload,
@@ -541,9 +544,14 @@ fn panel_height(app: AppHandle, shell: State<'_, Arc<Shell>>, height: f64) {
     if placement.is_some() && !centered && visible && !reduce_motion() {
         let placement = placement.unwrap();
         let app = app.clone();
+        let generation = shell.panel_height_generation.fetch_add(1, Ordering::SeqCst);
+        let shell = shell.inner().clone();
         std::thread::spawn(move || {
             let started = Instant::now();
             loop {
+                if shell.panel_height_generation.load(Ordering::SeqCst) != generation {
+                    break;
+                }
                 let t = (started.elapsed().as_secs_f64() / 0.200).min(1.0);
                 let eased = 1.0 - (1.0 - t).powi(3);
                 let current = old + (target - old) * eased;
@@ -560,11 +568,15 @@ fn panel_height(app: AppHandle, shell: State<'_, Arc<Shell>>, height: f64) {
         });
         return;
     }
+    let mut size = LogicalSize::new(PANEL_WIDTH, target);
     if let Some(placement) = placement {
         let (frame, _) = panel_layout::frame(placement.work, placement.full, placement.tray, placement.scale, target);
         let _ = panel.set_position(PhysicalPosition::new(frame.x, frame.y));
+        // The frame is capped to the work area in physical pixels; size from it so a small or scaled screen
+        // can't overflow (the stored target height stays the uncapped logical value).
+        size = LogicalSize::new(frame.w as f64 / placement.scale, frame.h as f64 / placement.scale);
     }
-    let _ = panel.set_size(LogicalSize::new(PANEL_WIDTH, target));
+    let _ = panel.set_size(size);
 }
 
 /// Where the page drew the panel in a window that fills the screen (wayland.rs): only there does it take the pointer.
@@ -825,6 +837,7 @@ fn setup(app: &mut tauri::App, options: Options) -> Result<(), Box<dyn std::erro
         tray_rect: Mutex::new(None),
         panel_placement: Mutex::new(None),
         panel_height_logical: Mutex::new(FIELD_HEIGHT),
+        panel_height_generation: AtomicUsize::new(0),
         search,
         index,
         model,
@@ -1222,7 +1235,9 @@ fn show_panel_at(app: &AppHandle, tray_rect: Option<panel_layout::Rect>) {
             let height = *shell.panel_height_logical.lock().unwrap();
             let (frame, frame_origin) = panel_layout::frame(work, full, tray, scale, height);
             *shell.panel_placement.lock().unwrap() = Some(PanelPlacement { work, full, tray, scale });
-            let _ = panel.set_size(LogicalSize::new(PANEL_WIDTH, height));
+            // The frame is capped to the work area in physical pixels; size from it so a small or scaled
+            // screen can't overflow (the stored height stays the uncapped logical target).
+            let _ = panel.set_size(LogicalSize::new(frame.w as f64 / scale, frame.h as f64 / scale));
             let _ = panel.set_position(PhysicalPosition::new(frame.x, frame.y));
             origin = frame_origin;
             anchored = true;
