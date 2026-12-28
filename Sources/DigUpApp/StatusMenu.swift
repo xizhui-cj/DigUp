@@ -310,16 +310,19 @@ extension StatusMenuController {
                                            eventNumber: count, clickCount: count, pressure: 0)
             handleClick(button, event: event)
         }
-        let wait = Duration.milliseconds(350)
+        let wait = Duration.milliseconds(600)
         panel.hide()
-        try? await Task.sleep(for: .milliseconds(300))
+        try? await Task.sleep(for: wait)
         let start = CACurrentMediaTime()
         click(1)
         log("portal probe immediate=\(panel.isVisible) ms=\((CACurrentMediaTime() - start) * 1000)")
-        try? await Task.sleep(for: .milliseconds(80))
-        if let layer = NSApp.window(withWindowNumber: panel.windowNumber)?.contentView?.subviews.first?.layer {
-            if let live = layer.presentation() {
-                log("portal probe opening x=\(live.transform.m41) y=\(live.transform.m42) widthScale=\(live.transform.m11) radius=\(layer.cornerRadius)")
+        for _ in 0..<8 {
+            try? await Task.sleep(for: .milliseconds(40))
+            if let view = NSApp.window(withWindowNumber: panel.windowNumber)?.contentView?.subviews.first,
+               let live = view.layer?.presentation() {
+                let frame = live.frame
+                let top = view.superview?.isFlipped == true ? frame.minY : frame.maxY
+                log("portal probe opening midX=\(frame.midX) top=\(top) width=\(frame.width) height=\(frame.height) opacity=\(live.opacity)")
             }
         }
         try? await Task.sleep(for: wait)
@@ -340,7 +343,7 @@ extension StatusMenuController {
             log("portal probe fieldY=\(positions.min() ?? 0)...\(positions.max() ?? 0) height=\(heights.min() ?? 0)...\(heights.max() ?? 0)")
         }
         click(1)
-        try? await Task.sleep(for: .milliseconds(300))
+        try? await Task.sleep(for: wait)
         log("portal probe second visible=\(panel.isVisible)")
         click(1)
         try? await Task.sleep(for: .milliseconds(60))
