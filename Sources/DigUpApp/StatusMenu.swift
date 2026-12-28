@@ -101,7 +101,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     private var shownUpdate = false
     let transition = MenuTransition()
     var onMenuOpen: () -> Void = {}
-    private var pendingSearch: Timer?
+    var onToggle: () -> Void = {}
 
     /// The status button's bounds in screen coordinates, for positioning Search.
     var searchAnchor: NSRect? {
@@ -116,15 +116,13 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         if let button = statusItem.button {
             button.target = self
             button.action = #selector(statusButtonClicked(_:))
-            if #available(macOS 15, *) {
-                statusItem.length = 32
-                transition.install(in: button)
-            }
-            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            statusItem.length = 32
+            button.sendAction(on: [.leftMouseDown, .rightMouseDown])
             button.setAccessibilityLabel("DigUp")
-            button.setAccessibilityHelp("Click to search. Double-click or right-click for the menu.")
+            button.setAccessibilityHelp("Click to toggle search. Right-click for the menu.")
         }
         refreshButton()
+        transition.install(on: statusItem)
         observeModel()
     }
 
@@ -133,34 +131,11 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     }
 
     private func handleClick(_ sender: NSStatusBarButton, event: NSEvent?) {
-        if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
-            pendingSearch?.invalidate()
-            pendingSearch = nil
-            showMenu(from: sender)
-            return
-        }
-        if event?.type != .leftMouseUp {
-            pendingSearch?.invalidate()
-            pendingSearch = nil
-            onSearch()
-            return
-        }
-        pendingSearch?.invalidate()
-        pendingSearch = nil
-        if (event?.clickCount ?? 1) >= 2 {
+        if event?.type == .rightMouseDown || event?.modifierFlags.contains(.control) == true {
             showMenu(from: sender)
         } else {
-            // Wait for the system double-click interval so Search never flashes
-            // while the user is opening the menu.
-            pendingSearch = Timer.scheduledTimer(timeInterval: NSEvent.doubleClickInterval,
-                                                 target: self, selector: #selector(openPendingSearch),
-                                                 userInfo: nil, repeats: false)
+            onToggle()
         }
-    }
-
-    @objc private func openPendingSearch() {
-        pendingSearch = nil
-        onSearch()
     }
 
     private func showMenu(from button: NSStatusBarButton) {
@@ -171,8 +146,6 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
 
     func menuWillOpen(_ menu: NSMenu) {
         onMenuOpen()
-        pendingSearch?.invalidate()
-        pendingSearch = nil
     }
 
     private func observeModel() {
@@ -194,7 +167,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         let paused = model.status.paused, update = model.updateAvailable != nil
         if progress != shownProgress || paused != shownPaused || update != shownUpdate || !hasImage {
             let image = StatusIcon.image(progress: progress, paused: paused, update: update)
-            if #available(macOS 15, *) { transition.image = image } else { button.image = image }
+            button.image = image
             hasImage = true
             shownProgress = progress
             shownPaused = paused
@@ -326,27 +299,39 @@ func ActionMenuItem(_ title: String, key: String = "", handler: @escaping () -> 
     return item
 }
 
-/// Exercise the real timer and NSMenu without injecting input into other applications.
+/// Exercise the real toggle and NSMenu without injecting input into other applications.
 extension StatusMenuController {
     func probeMenuClicks(panel: SearchPanelController) async {
         guard let button = statusItem.button, let window = button.window else { return }
-        func click(_ count: Int) {
-            let event = NSEvent.mouseEvent(with: .leftMouseUp, location: .zero, modifierFlags: [],
+        func click(_ count: Int, type: NSEvent.EventType = .leftMouseDown) {
+            let event = NSEvent.mouseEvent(with: type, location: .zero, modifierFlags: [],
                                            timestamp: ProcessInfo.processInfo.systemUptime,
                                            windowNumber: window.windowNumber, context: nil,
                                            eventNumber: count, clickCount: count, pressure: 0)
             handleClick(button, event: event)
         }
-        let wait = Duration.seconds(NSEvent.doubleClickInterval + 0.35)
+        let wait = Duration.milliseconds(350)
         panel.hide()
         try? await Task.sleep(for: .milliseconds(300))
+        let start = CACurrentMediaTime()
         click(1)
+        log("portal probe immediate=\(panel.isVisible) ms=\((CACurrentMediaTime() - start) * 1000)")
+        try? await Task.sleep(for: .milliseconds(80))
+        if let layer = NSApp.window(withWindowNumber: panel.windowNumber)?.contentView?.subviews.first?.layer {
+            log("portal probe opening scale=\(layer.presentation()?.transform.m11 ?? 0) radius=\(layer.cornerRadius)")
+        }
         try? await Task.sleep(for: wait)
         if let frame = NSApp.window(withWindowNumber: panel.windowNumber)?.frame, let anchor = searchAnchor {
-            log("portal probe single visible=\(panel.isVisible) anchor=\(anchor) panel=\(frame) namespace=\(transition.namespace != nil)")
+            log("portal probe single visible=\(panel.isVisible) anchor=\(anchor) panel=\(frame)")
         }
-        panel.hide()
+        click(1)
         try? await Task.sleep(for: .milliseconds(300))
+        log("portal probe second visible=\(panel.isVisible)")
+        click(1)
+        try? await Task.sleep(for: .milliseconds(60))
+        click(2)
+        try? await Task.sleep(for: wait)
+        log("portal probe rapid pair visible=\(panel.isVisible) ordered=\(NSApp.window(withWindowNumber: panel.windowNumber)?.isVisible == true)")
         let close = Timer(timeInterval: 0.35, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -355,9 +340,8 @@ extension StatusMenuController {
             }
         }
         RunLoop.main.add(close, forMode: .common)
-        click(1)
-        click(2)
+        click(1, type: .rightMouseDown)
         try? await Task.sleep(for: wait)
-        log("portal probe double searchVisible=\(panel.isVisible)")
+        log("portal probe secondary searchVisible=\(panel.isVisible)")
     }
 }

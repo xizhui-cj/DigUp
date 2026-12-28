@@ -28,8 +28,6 @@ final class SearchPanelController {
     static let rowsPerGroup = 6
     static let typingPause: Duration = .milliseconds(120)
     var transition: MenuTransition { app.statusMenu.transition }
-    static let fadeIn: TimeInterval = 0.23
-    static let fadeOut: TimeInterval = 0.18
     /// The selectable row that folds and unfolds the weaker matches.
     static let weakerToggle = "\u{0}weaker"
 
@@ -118,14 +116,10 @@ final class SearchPanelController {
         fading = false   // shown again while it faded out: it comes back from where it got to
         window.ignoresMouseEvents = false
         window.canHide = true
-        if !window.isVisible { window.alphaValue = 0 }
-        window.makeKeyAndOrderFront(nil)
+        let fresh = !window.isVisible
         window.contentView?.layoutSubtreeIfNeeded()
-        transition.reveal(true, duration: Self.fadeIn)
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = Self.fadeIn
-            window.animator().alphaValue = 1
-        }
+        transition.reveal(true, in: window, fresh: fresh)
+        window.makeKeyAndOrderFront(nil)
         if let field {
             window.makeFirstResponder(field)
             field.currentEditor()?.selectAll(nil)   // like Spotlight: the last query, selected
@@ -154,25 +148,18 @@ final class SearchPanelController {
         Previews.shared.clear()
         guard let window, window.isVisible, !fading else { return }
         fading = true
-        transition.reveal(false, duration: Self.fadeOut)
         window.ignoresMouseEvents = true
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = Self.fadeOut
-            window.animator().alphaValue = 0
-        } completionHandler: { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, self.fading else { return }   // shown again meanwhile
-                self.fading = false
-                window.orderOut(nil)
-                window.canHide = true
-                if self.withoutDockIcon {
-                    self.withoutDockIcon = false
-                    // Back, unless the window it stepped away for closed meanwhile.
-                    if NSApp.windows.contains(where: {
-                        $0 !== window && $0.level == .normal && ($0.isVisible || $0.isMiniaturized)
-                    }) {
-                        NSApp.setActivationPolicy(.regular)
-                    }
+        transition.reveal(false, in: window) { [weak self] in
+            guard let self, self.fading else { return }
+            self.fading = false
+            window.orderOut(nil)
+            window.canHide = true
+            if self.withoutDockIcon {
+                self.withoutDockIcon = false
+                if NSApp.windows.contains(where: {
+                    $0 !== window && $0.level == .normal && ($0.isVisible || $0.isMiniaturized)
+                }) {
+                    NSApp.setActivationPolicy(.regular)
                 }
             }
         }
@@ -466,6 +453,14 @@ final class SearchPanelController {
 
     // MARK: Window
 
+    /// Pay for SwiftUI layout before the first press, without activating or loading a model.
+    func prepareForFirstPress() {
+        guard window == nil, !AppController.offscreen else { return }
+        let panel = makeWindow()
+        panel.contentView?.layoutSubtreeIfNeeded()
+        panel.contentView?.displayIfNeeded()
+    }
+
     private func makeWindow() -> SearchPanelWindow {
         let window = SearchPanelWindow()
         let hosting = NSHostingView(rootView: SearchPanelView(controller: self))
@@ -514,7 +509,7 @@ final class SearchPanelController {
     /// Glass (or vibrancy before macOS 26) behind the SwiftUI content. The content sits beside the glass rather than
     /// inside it, since NSGlassEffectView resizes its contentView itself.
     private static func background(containing content: NSView) -> NSView {
-        let radius: CGFloat = 18
+        let radius = MenuTransition.radius
         let backdrop: NSView
         if #available(macOS 26.0, *) {
             let glass = NSGlassEffectView()
@@ -530,18 +525,26 @@ final class SearchPanelController {
             effect.layer?.masksToBounds = true
             backdrop = effect
         }
+        let root = NSView()
+        root.wantsLayer = true
         let container = NSView()
+        container.wantsLayer = true
+        container.layer?.cornerRadius = radius
+        container.layer?.cornerCurve = .continuous
+        container.layer?.masksToBounds = true
+        container.autoresizingMask = [.width, .height]
+        root.addSubview(container)
         for view in [backdrop, content] {
             view.frame = container.bounds
             view.autoresizingMask = [.width, .height]
             container.addSubview(view)
         }
-        return container
+        return root
     }
 
     /// Draws the panel into a PNG (see `Snapshot`); the glass doesn't draw that way, so it's on the window color.
     func snapshot(to url: URL) throws {
-        try Snapshot.write(window, to: url, cornerRadius: 18)
+        try Snapshot.write(window, to: url, cornerRadius: MenuTransition.radius)
     }
 }
 

@@ -20,7 +20,7 @@ struct SearchPanelView: View {
         .frame(maxHeight: .infinity, alignment: .top)
         // Glass alone is too see-through over busy backgrounds.
         .background(Color(nsColor: .windowBackgroundColor).opacity(0.75))
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: MenuTransition.radius, style: .continuous))
     }
 
     private var header: some View {
@@ -30,7 +30,6 @@ struct SearchPanelView: View {
                 .font(.system(size: controller.isCode ? 17 : 20, weight: .semibold))
                 .foregroundStyle(Brand.gradient)
                 .frame(width: 24, height: 24)
-                .searchDestination(controller.transition)
                 .help(controller.isCode ? "Searching your code" : "")
             // With code search on, one example is code's: nothing else in the panel shows "code:".
             SearchField(text: $controller.query, fontSize: 22,

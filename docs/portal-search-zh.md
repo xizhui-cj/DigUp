@@ -2,7 +2,7 @@
 
 从本机定制版 0.6.3 的 ac0726a 建立。只改 Mac 搜索入口与窗口布局，继续使用现有的搜索、列表、预览和键盘处理。
 
-单击图标或按已绑定的快捷键打开搜索。双击、右击或按住 Control 点击显示原菜单。为了避免双击时闪出搜索框，单击等待系统双击间隔，键盘打开不等待。面板默认宽 780 点，空白高度 56 点，结果高度 480 点。顶部固定，靠近屏幕边缘时向内移。macOS 15 起使用 Portal 7.2.0 跨窗口过渡，macOS 14 保留原生图标。
+左键按下或按已绑定的快捷键立即切换搜索，第二次按下收起。右键、触控板双指轻点或 Control 点按显示原菜单。面板宽 780 点，空白高度 56 点，结果高度 480 点。面板从顶部中央渐显放大，收起时反向缩回，外层统一裁切圆角。系统开启减弱动态效果时只做淡入淡出。放大镜留在搜索框内。macOS 15 起用 Portal 的 StatusItemSelection 标出搜索开启状态，macOS 14 用原生按钮。
 
 ## 独立运行
 
@@ -23,4 +23,4 @@ swiftc Sources/DigUpApp/MenuPanelLayout.swift Tests/MenuPanelLayout/main.swift -
 PORTAL_PROBE=YES ./scripts/portal-preview.sh
 ```
 
-先退出已运行的试用实例。检查输出目录内的 index.noindex/app.log，单击应显示面板，双击应显示菜单且搜索框不出现。探针直接向处理函数传递 AppKit 事件，不测试物理点击命中。demo-results.png 记录最终面板。
+先退出已运行的试用实例。检查输出目录内的 index.noindex/app.log，单击应显示面板，第二次点击和快速连按两次都应回到关闭状态。右键应显示原菜单。探针直接向处理函数传递 AppKit 事件，不测试物理点击命中。demo-results.png 记录最终面板。
