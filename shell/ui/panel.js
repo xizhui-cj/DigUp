@@ -364,6 +364,9 @@ function facts(hit) {
   return box;
 }
 
+let summaryFlash = null;       // "Copied" after a copy, until its timer restores the summary
+let summaryFlashTimer = null;
+
 function renderFooter() {
   const strong = state.strong.length, weaker = state.weaker.length;
   let summary;
@@ -375,8 +378,15 @@ function renderFooter() {
   // Results while indexing (or before the model is in) may be missing some: that, where they're counted.
   else if (state.caveat && !state.isCode) summary = state.caveat;
   else summary = `${strong} ${strong === 1 ? "result" : "results"}` + (weaker ? ` · ${weaker} weaker` : "");
-  $summary.textContent = summary;
+  $summary.textContent = summaryFlash ?? summary;
   $keys.textContent = `↩ Open   ${MOD}↩ Show in ${FILE_MANAGER}   ␣ Preview`;
+}
+
+function flashCopied() {
+  summaryFlash = "Copied";
+  renderFooter();
+  clearTimeout(summaryFlashTimer);
+  summaryFlashTimer = setTimeout(() => { summaryFlash = null; renderFooter(); }, 1400);
 }
 
 // MARK: The big preview (Space, as Quick Look on the Mac)
@@ -428,9 +438,153 @@ function message(title, text) {
   return box;
 }
 
+// MARK: Panel spring (MenuSpring.swift: a first-order critically damped spring, driven by rAF)
+
+const spring = { value: 0, target: 0, velocity: 0 };
+let springGeneration = 0;
+let springFrame = null;
+let springLast = null;
+let springHiding = false;
+let springHideTimer = null;
+
+function springTick(dt) {
+  if (spring.value === spring.target && spring.velocity === 0) return;
+  const rate = spring.target === 0 ? 21 : 22;
+  const distance = spring.value - spring.target;
+  const slope = spring.velocity + rate * distance;
+  const decay = Math.exp(-rate * dt);
+  spring.value = spring.target + (distance + slope * dt) * decay;
+  spring.velocity = (spring.velocity - rate * slope * dt) * decay;
+  const tolerance = spring.target === 0 ? 0.0002 : 0.001;
+  if (Math.abs(spring.value - spring.target) < tolerance && Math.abs(spring.velocity) < 0.03) {
+    spring.value = spring.target;
+    spring.velocity = 0;
+  }
+}
+
+function springAnimateTo(end) {
+  spring.target = end;
+  const limit = Math.abs(end - spring.value) * 20;
+  spring.velocity = Math.max(-limit, Math.min(limit, spring.velocity));
+}
+
+function springRender() {
+  const progress = Math.min(1, Math.max(0, spring.value));
+  $panel.style.transform = `scale(${0.06 + 0.94 * progress})`;
+  $panel.style.opacity = String(Math.min(1, progress * 1.35));
+}
+
+function springClearStyles() {
+  $panel.style.transform = "";
+  $panel.style.opacity = "";
+}
+
+function springCancelFrame() {
+  springGeneration += 1;
+  if (springFrame != null) cancelAnimationFrame(springFrame);
+  springFrame = null;
+  springLast = null;
+}
+
+function springRun(onSettled) {
+  springCancelFrame();
+  const generation = springGeneration;
+  springLast = performance.now();
+  springRender();
+  if (spring.value === spring.target && spring.velocity === 0) {
+    onSettled();
+    return;
+  }
+  const step = (timestamp) => {
+    if (generation !== springGeneration) return;
+    springFrame = null;
+    const dt = Math.max(0, (timestamp - springLast) / 1000);
+    springLast = timestamp;
+    springTick(dt);
+    springRender();
+    if (spring.value === spring.target && spring.velocity === 0) {
+      onSettled();
+      return;
+    }
+    springFrame = requestAnimationFrame(step);
+  };
+  springFrame = requestAnimationFrame(step);
+}
+
+function springSetOrigin(payload) {
+  const axis = (value, fallback) => typeof value === "number" && Number.isFinite(value)
+    ? Math.min(1, Math.max(0, value)) : fallback;
+  $panel.style.transformOrigin = `${axis(payload?.originX, 0.5) * 100}% ${axis(payload?.originY, 0) * 100}%`;
+}
+
+function springReducedMotion(payload) {
+  return Boolean(payload?.reduceMotion) || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+/// `panel-shown`: expand from the origin the shell sent (top-center until it sends one). A re-show while a
+/// collapse is still running reverses from the current value; any other show starts fresh at 0 (the Mac's
+/// `fresh: !window.isVisible`), so a show after the Rust side hid the window (blur, open, reveal) animates too.
+function expandPanelSpring(payload) {
+  springSetOrigin(payload);
+  const reversing = springHiding;
+  springHiding = false;
+  if (springHideTimer != null) clearTimeout(springHideTimer);
+  springHideTimer = null;
+  if (!reversing) { spring.value = 0; spring.velocity = 0; }
+  springAnimateTo(1);
+  if (springReducedMotion(payload)) {
+    springCancelFrame();
+    spring.value = 1;
+    spring.velocity = 0;
+    springClearStyles();
+    return;
+  }
+  springRun(springClearStyles);
+}
+
+function requestHidePanel() {
+  invoke("hide_panel").catch(() => {
+    // Rust didn't hide it: leave the panel usable rather than invisible at opacity 0.
+    spring.target = 1;
+    spring.value = 1;
+    spring.velocity = 0;
+    springClearStyles();
+  });
+}
+
+/// Esc: collapse first, then hide. The generation counter drops the collapse's settle callback if a
+/// `panel-shown` reverses it, and the 600 ms timer forces the hide if the frames ever stall.
+function hidePanelAnimated() {
+  if (springHiding) return;
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    springCancelFrame();
+    if (springHideTimer != null) clearTimeout(springHideTimer);
+    springHideTimer = null;
+    requestHidePanel();
+    return;
+  }
+  springHiding = true;
+  springAnimateTo(0);
+  springHideTimer = setTimeout(() => {
+    springHideTimer = null;
+    if (!springHiding) return;
+    springHiding = false;
+    springCancelFrame();
+    requestHidePanel();
+  }, 600);
+  springRun(() => {
+    if (springHideTimer != null) clearTimeout(springHideTimer);
+    springHideTimer = null;
+    if (!springHiding) return;
+    springHiding = false;
+    requestHidePanel();
+  });
+}
+
 // MARK: Keys and events
 
 $query.addEventListener("input", queryChanged);
+$query.addEventListener("mousedown", () => { state.navigated = false; });
 
 document.addEventListener("keydown", (event) => {
   if (event.isComposing) return; // an input method is composing: its keys
@@ -439,7 +593,7 @@ document.addEventListener("keydown", (event) => {
     case "Escape":
       event.preventDefault();
       if (!$big.hidden) closeBig();
-      else invoke("hide_panel").catch(() => {});
+      else hidePanelAnimated();
       break;
     case " ":
       // After the arrows or a click: the big preview (or the weaker matches' fold). While typing: a space.
@@ -468,7 +622,13 @@ document.addEventListener("keydown", (event) => {
     case "c":
     case "C":
       if (!modifier || event.altKey || event.shiftKey || state.selection === WEAKER) return;
-      copyResult(event, selectedHit(), state.navigated);
+      if (copyResult(event, selectedHit(), state.navigated)) flashCopied();
+      break;
+    case "y":
+    case "Y":
+      if (!modifier || event.altKey || event.shiftKey || !selectedHit()) return;
+      event.preventDefault();
+      toggleBig();
       break;
     case "o":
     case "O":
@@ -479,8 +639,9 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
-tauri.event.listen("panel-shown", () => {
+tauri.event.listen("panel-shown", (event) => {
   closeBig();
+  expandPanelSpring(event?.payload);
   // Like Spotlight: the last query, selected.
   $query.focus();
   $query.select();

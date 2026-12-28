@@ -60,6 +60,8 @@ html, body {
   overflow: hidden;
 }
 
+#panel { will-change: transform, opacity; }
+
 /* Wayland: the window fills the screen and the panel sits where the Mac app puts it, centered a fifth of the way down,
    with a shadow of its own (panel.js sets its height). */
 .fills-screen .panel {
@@ -400,3 +402,7 @@ html, body {
 .big .view > video { max-width: 100%; max-height: 100%; }
 .big .view > * { max-width: 100%; max-height: 100%; }
 .big .view img { max-width: 100%; max-height: 100%; object-fit: contain; }
+
+@media (prefers-reduced-motion: reduce) {
+  .weaker .chevron { transition: none; }
+}
