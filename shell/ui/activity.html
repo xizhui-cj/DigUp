@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Index Activity</title>
+  <link rel="stylesheet" href="setup.css">
+  <link rel="stylesheet" href="activity.css">
+</head>
+<body>
+  <main class="activity">
+    <div class="activity-head">
+      <h1>Index Activity</h1>
+      <div class="spacer"></div>
+      <button id="pause">Pause</button>
+    </div>
+
+    <div class="stage-line" id="stage-line"></div>
+    <div class="bar" id="progress-bar" hidden><div class="fill" id="progress-fill"></div></div>
+    <div class="progress-caption" id="progress-caption" hidden></div>
+    <div id="wait-reasons"></div>
+
+    <div class="metrics">
+      <div class="metric"><div class="n" id="m-waiting">0</div><div class="t">Waiting</div></div>
+      <div class="metric"><div class="n" id="m-partial">0</div><div class="t">Partial</div></div>
+      <div class="metric"><div class="n" id="m-completed">0</div><div class="t">Completed</div></div>
+      <div class="metric"><div class="n" id="m-failed">0</div><div class="t">Failed</div></div>
+    </div>
+    <div class="code-note" id="code-note" hidden>Code library counts aren't included yet.</div>
+
+    <hr class="divider">
+    <div class="section-title">Current stages</div>
+    <div id="stages"></div>
+
+    <hr class="divider">
+    <div class="section-title">Recently seen files</div>
+    <div id="recent"></div>
+
+    <p class="footer-note">Shows up to 50 recent file changes; see Settings → Folders for what was left out.</p>
+  </main>
+  <script src="activity.js"></script>
+</body>
+</html>

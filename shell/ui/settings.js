@@ -24,6 +24,7 @@ let summaries = null;        // what's indexed under each folder (search-service
 let removing = null;         // the folder whose removal is being confirmed
 let codeSummaries = null;    // what's indexed under each code folder
 let removingCode = null;     // the code folder whose removal is being confirmed
+const omissionsExpanded = new Set();   // "folder|reason" groups showing every type, not just the first five
 
 // MARK: Tabs
 
@@ -147,6 +148,11 @@ function renderStatus() {
 
 $("pause").onclick = () => invoke("pause_indexing", { paused: !(info.state || {}).paused }).catch(fail);
 
+// The Index Activity window (activity.html); the shell opens it ("open_activity" lands Rust-side). Until then
+// the click does nothing rather than erroring: Settings stays usable without the command.
+const viewActivity = $("view-activity");
+if (viewActivity) viewActivity.onclick = () => invoke("open_activity").catch(() => {});
+
 async function loadSummaries() {
   try {
     summaries = (await ask({ op: "summaries" })).roots || [];
@@ -193,8 +199,8 @@ function renderFields() {
 
 /// A folder searched (with `code`, a code folder): its name, where it is, what's in it, how much of it is indexed, and
 /// Remove.
-/// One line per reason: what the crawl never queued from the folder, then what was skipped once read.
-function reasonLines(leftOut, skippedReasons) {
+/// What a crawl reason says in words; a reason the table doesn't know (a new one from the helper) shows as itself.
+function crawlReasonText(reason) {
   const crawl = {
     "other type": "of types DigUp doesn't read",
     "app or bundle": "inside apps or bundles",
@@ -206,11 +212,87 @@ function reasonLines(leftOut, skippedReasons) {
     "code or data file": "code or data files",
     "excluded type": "of the file types you skip",
   };
+  return crawl[reason] || reason;
+}
+
+/// One line per reason: what the crawl never queued from the folder, then what was skipped once read.
+function reasonLines(leftOut, skippedReasons) {
   const byCount = (a, b) => b[1] - a[1];
   const left = Object.entries(leftOut).sort(byCount).map(([reason, count]) =>
-    reason.startsWith("folders ") ? `${count.toLocaleString()} ${reason} weren't opened` : `${count.toLocaleString()} ${crawl[reason] || reason}`);
+    reason.startsWith("folders ") ? `${count.toLocaleString()} ${reason} weren't opened` : `${count.toLocaleString()} ${crawlReasonText(reason)}`);
   const skipped = Object.entries(skippedReasons).sort(byCount).map(([reason, count]) => `${count.toLocaleString()} skipped: ${reason}`);
   return left.concat(skipped);
+}
+
+/// A folder's omission groups (reason → type → bucket) out of a snapshot map keyed by folder, or null while the
+/// snapshot carries none for it — then the folder falls back to reasonLines above, exactly as before.
+function omissionGroupsFor(map, folder) {
+  if (!map || typeof map !== "object") return null;
+  const key = Object.keys(map).find((path) => samePath(path, folder));
+  const groups = key ? map[key] : null;
+  return groups && typeof groups === "object" && Object.keys(groups).length ? groups : null;
+}
+
+/// The groups as rows: reasons by their total, buckets by count, each bucket's count, folders mark and up to
+/// three example paths (the Mac app's OmissionBucket, Sources/DigUpKit/Crawler.swift).
+function omissionModel(groups) {
+  const bucketOf = (key, bucket) => {
+    if (typeof bucket === "number") return { key, count: bucket, folders: key === "(folders)", paths: [] };
+    const paths = Array.isArray(bucket?.paths) ? bucket.paths : Array.isArray(bucket?.examples) ? bucket.examples : [];
+    return {
+      key,
+      count: typeof bucket?.count === "number" ? bucket.count : 0,
+      folders: bucket?.folders === true,
+      paths: paths.slice(0, 3).map(String),
+    };
+  };
+  return Object.entries(groups)
+    .map(([reason, buckets]) => {
+      const rows = (buckets && typeof buckets === "object" ? Object.entries(buckets) : []).map(([key, bucket]) => bucketOf(key, bucket));
+      rows.sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
+      return { reason, total: rows.reduce((sum, bucket) => sum + bucket.count, 0), buckets: rows };
+    })
+    .filter((group) => group.buckets.length)
+    .sort((a, b) => b.total - a.total || a.reason.localeCompare(b.reason));
+}
+
+/// The structured "why": per reason the five largest types ("Show all N types" opens the rest), each with its
+/// count and its example files as buttons that show them in the file manager. While a folder has no groups,
+/// reasonLines' plain lines stand in (the Mac app's OmissionDetails, Sources/DigUpApp/SettingsWindow.swift).
+function omissionList(groups, folder, code) {
+  const list = element("div", "reasons");
+  for (const { reason, total, buckets } of omissionModel(groups)) {
+    const anyFolders = buckets.some((bucket) => bucket.folders);
+    list.append(element("div", null, `${crawlReasonText(reason)} · ${total.toLocaleString()} ${anyFolders ? "folders" : "files"}`));
+    const key = `${folder}|${reason}`;
+    const shown = omissionsExpanded.has(key) ? buckets : buckets.slice(0, 5);
+    for (const bucket of shown) {
+      const row = element("div", null, `${bucket.key} · ${bucket.count.toLocaleString()} ${bucket.folders ? "folders" : "files"}`);
+      for (const path of bucket.paths) {
+        const example = element("button", "link inline", shownPath(path));
+        example.title = path;
+        example.onclick = () => invoke("reveal", { path }).catch(fail);
+        row.append(" ", example);
+      }
+      list.append(row);
+    }
+    if (buckets.length > 5) {
+      const expanded = omissionsExpanded.has(key);
+      const more = element("button", "link inline", expanded ? "Show fewer types" : `Show all ${buckets.length} types`);
+      more.onclick = () => {
+        if (expanded) omissionsExpanded.delete(key); else omissionsExpanded.add(key);
+        if (code) renderCode(); else renderFolders();
+      };
+      const moreRow = element("div", null);
+      moreRow.append(more);
+      list.append(moreRow);
+    }
+  }
+  return list;
+}
+
+function shownPath(path) {
+  return isWindows ? String(path).replaceAll("/", "\\") : String(path);
 }
 
 function folderRow(folder, summary, code = false) {
@@ -225,8 +307,13 @@ function folderRow(folder, summary, code = false) {
     side.append(element("div", "indexed", summary.missing || summary.unreadable ? "Kept for when it's back"
       : `${summary.indexed.toLocaleString()} of ${summary.files.toLocaleString()} indexed`));
     // What the last sync never queued from this folder, by reason (the helper's left_out, through the status).
-    const leftOutKey = Object.keys((info.state || {}).leftOut || {}).find((path) => samePath(path, folder));
-    const leftOut = code || !leftOutKey ? {} : info.state.leftOut[leftOutKey];
+    // Code rows read the code index's own copy (snapshot.code.*) when the snapshot carries one; until Rust sends
+    // it, this stays as it was — no left-out line and no empty placeholder row — because the code index reports
+    // through its summaries, not the main snapshot's leftOut.
+    const state = info.state || {};
+    const leftOutKey = Object.keys((code ? state.code?.leftOut : state.leftOut) || {}).find((path) => samePath(path, folder));
+    const leftOut = !leftOutKey ? {} : (code ? state.code.leftOut : state.leftOut)[leftOutKey];
+    const omissions = omissionGroupsFor(code ? state.code?.omissions : state.omissions, folder);
     const notRead = Object.values(leftOut).reduce((sum, count) => sum + count, 0);
     const states = [
       summary.pending ? `${summary.pending.toLocaleString()} waiting` : null,
@@ -238,12 +325,12 @@ function folderRow(folder, summary, code = false) {
     if (states) {
       const line = element("div", "states", states);
       const reasons = reasonLines(leftOut, summary.skipped_reasons || {});
-      if (reasons.length) {
+      if (reasons.length || omissions) {
         const why = element("button", "why", "why");
         why.title = "Why some files aren't searchable";
-        const list = element("div", "reasons");
+        const list = omissions ? omissionList(omissions, folder, code) : element("div", "reasons");
         list.hidden = true;
-        for (const reason of reasons) list.append(element("div", null, reason));
+        if (!omissions) for (const reason of reasons) list.append(element("div", null, reason));
         why.onclick = () => { list.hidden = !list.hidden; };
         line.append(" ", why);
         text.append(list);
