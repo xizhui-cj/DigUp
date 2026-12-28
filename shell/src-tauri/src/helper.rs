@@ -4,7 +4,7 @@
 //! output is read on a thread of its own, which waits for the process when its output ends, so none is left a zombie.
 
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -227,17 +227,51 @@ struct Indexing {
     owed: bool,
 }
 
+/// The command line for `readCommands` (Sources/digup/IndexService.swift:352-365): bare `sync` / `sync code` is a
+/// full sync, `sync {json}` / `sync code {json}` a scoped one. Paths go out with `/` only: the engine's crawl
+/// spelling joins with `/` and checks `isInside` against `folder + "/"` (FolderSelection.swift:95-97,176-183),
+/// while notify hands us `\`. An empty slice is a full sync here, never `sync []` (which the engine would read as
+/// "sync nothing": Indexer.swift:92). Duplicates are dropped (first spelling wins); the watcher's debounce already
+/// dedupes, this keeps the contract when called with paths from anywhere else.
+fn sync_line(paths: Option<&[PathBuf]>, code: bool) -> String {
+    match paths {
+        Some(paths) if !paths.is_empty() => {
+            let mut seen: HashSet<String> = HashSet::new();
+            let mut strings: Vec<String> = Vec::new();
+            for path in paths {
+                let string = path.display().to_string().replace('\\', "/");
+                if seen.insert(string.clone()) {
+                    strings.push(string);
+                }
+            }
+            let encoded = json!(strings).to_string();
+            if code { format!("sync code {encoded}") } else { format!("sync {encoded}") }
+        }
+        _ if code => "sync code".to_string(),
+        _ => "sync".to_string(),
+    }
+}
+
 impl IndexService {
     pub fn new(on_event: impl Fn(Value) + Send + Sync + 'static) -> IndexService {
         IndexService { running: Arc::default(), on_event: Arc::new(on_event) }
     }
 
     pub fn run(&self, launch: &Launch) -> Result<(), String> {
+        self.run_with_paths(launch, None)
+    }
+
+    /// Like `run`, but a running helper with the same args gets a scoped sync of `paths` (`sync {json}`, the
+    /// protocol in Sources/digup/IndexService.swift readCommands); `None` (a full sync) or an empty slice gets the
+    /// bare `sync`, exactly as `run` sends. A helper that isn't running, or runs with other args, is (re)started
+    /// below and its first sync is a full one, so no path command is sent to it then.
+    pub fn run_with_paths(&self, launch: &Launch, paths: Option<&[PathBuf]>) -> Result<(), String> {
         let mut running = self.running.lock().unwrap();
         if let Some(indexing) = running.as_mut() {
             if matches!(indexing.child.try_wait(), Ok(None)) && indexing.args == launch.args {
                 indexing.owed = true;
-                return writeln!(indexing.stdin, "sync").and_then(|_| indexing.stdin.flush()).map_err(|e| e.to_string());
+                let line = sync_line(paths, false);
+                return writeln!(indexing.stdin, "{line}").and_then(|_| indexing.stdin.flush()).map_err(|e| e.to_string());
             }
         }
         // Gone, or other folders: (stop it and) start anew.
@@ -274,11 +308,19 @@ impl IndexService {
     /// Code search's folders changed: the running helper syncs the code index (`run` would sync the main one), or one
     /// starts (it syncs both).
     pub fn sync_code(&self, launch: &Launch) -> Result<(), String> {
+        self.sync_code_with_paths(launch, None)
+    }
+
+    /// Like `sync_code`, but a running helper with the same args gets `sync code {json}` for `paths`; `None` or an
+    /// empty slice gets the bare `sync code`. Not running (or other args): falls back to `run`, whose new process
+    /// syncs both indexes in full.
+    pub fn sync_code_with_paths(&self, launch: &Launch, paths: Option<&[PathBuf]>) -> Result<(), String> {
         {
             let mut running = self.running.lock().unwrap();
             if let Some(indexing) = running.as_mut() {
                 if matches!(indexing.child.try_wait(), Ok(None)) && indexing.args == launch.args {
-                    return writeln!(indexing.stdin, "sync code").and_then(|_| indexing.stdin.flush()).map_err(|e| e.to_string());
+                    let line = sync_line(paths, true);
+                    return writeln!(indexing.stdin, "{line}").and_then(|_| indexing.stdin.flush()).map_err(|e| e.to_string());
                 }
             }
         }
@@ -289,6 +331,42 @@ impl IndexService {
         if let Some(indexing) = self.running.lock().unwrap().take() {
             stop(indexing.child, indexing.stdin, "stop");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sync_line;
+    use std::path::PathBuf;
+
+    #[test]
+    fn sync_line_bare_for_none_and_empty() {
+        assert_eq!(sync_line(None, false), "sync");
+        assert_eq!(sync_line(Some(&[]), false), "sync");
+        assert_eq!(sync_line(None, true), "sync code");
+        assert_eq!(sync_line(Some(&[]), true), "sync code");
+    }
+
+    #[test]
+    fn sync_line_scoped_with_forward_slashes() {
+        let paths = vec![
+            PathBuf::from(r"C:\Users\me\Documents\notes.md"),
+            PathBuf::from(r"C:\Users\me\code\app\src\main.rs"),
+        ];
+        assert_eq!(
+            sync_line(Some(&paths), false),
+            r#"sync ["C:/Users/me/Documents/notes.md","C:/Users/me/code/app/src/main.rs"]"#
+        );
+        assert_eq!(
+            sync_line(Some(&paths), true),
+            r#"sync code ["C:/Users/me/Documents/notes.md","C:/Users/me/code/app/src/main.rs"]"#
+        );
+        // Duplicates (after slash normalization) are sent once.
+        let duplicated = vec![paths[0].clone(), paths[1].clone(), paths[0].clone()];
+        assert_eq!(
+            sync_line(Some(&duplicated), false),
+            r#"sync ["C:/Users/me/Documents/notes.md","C:/Users/me/code/app/src/main.rs"]"#
+        );
     }
 }
 
