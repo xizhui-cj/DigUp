@@ -24,10 +24,13 @@
                mutable-after  docs\mutable.md (edited)   zzsynthafterheron
                deletable      docs\deletable.md          zzsynthdeleteibex
                rename         docs\rename-me.md          zzsynthrenamedjay
+               shared       docs\shared-token.md          zzsynthsharedzebra
+               marker       docs\marker\marker-doc.md     zzsynthmarkerlynx
     main miss  hidden   docs\.hidden-dir\hidden.md       zzsynthhiddenvole
                noindex  docs\blocked.noindex\blocked.md  zzsynthnoindexoryx
                cache    docs\cache\cached.md             zzsynthcachengerbil
     code hit   code-main  code-root\app\main.py          zzsynthcodepyfalcon
+               code-shared  code-root\shared-code.md      zzsynthsharedzebra
     code miss  scratch    code-root\app\scratch.py       zzsynthscratchviper
                           (listed in code-root\.gitignore)
                generated  code-root\generated\gen-output.py
@@ -63,6 +66,8 @@ $TokenBefore       = 'zzsynthbeforeheron'
 $TokenAfter        = 'zzsynthafterheron'
 $TokenDeletable    = 'zzsynthdeleteibex'
 $TokenRename       = 'zzsynthrenamedjay'
+$TokenShared       = 'zzsynthsharedzebra'
+$TokenMarker       = 'zzsynthmarkerlynx'
 $TokenHidden       = 'zzsynthhiddenvole'
 $TokenNoindex      = 'zzsynthnoindexoryx'
 $TokenCache        = 'zzsynthcachengerbil'
@@ -135,6 +140,8 @@ Write-SynthFile 'docs/dup-b/notes.txt'    (New-DocContent 'Duplicate B' $TokenDu
 Write-SynthFile 'docs/mutable.md'         (New-DocContent 'Mutable' $TokenBefore)
 Write-SynthFile 'docs/deletable.md'       (New-DocContent 'Deletable' $TokenDeletable)
 Write-SynthFile 'docs/rename-me.md'       (New-DocContent 'Rename me' $TokenRename)
+Write-SynthFile 'docs/shared-token.md'    (New-DocContent 'Shared' $TokenShared)
+Write-SynthFile 'docs/marker/marker-doc.md' (New-DocContent 'Marker' $TokenMarker)
 Write-SynthFile 'docs/.hidden-dir/hidden.md'      (New-DocContent 'Hidden' $TokenHidden)
 Write-SynthFile 'docs/blocked.noindex/blocked.md' (New-DocContent 'Noindex' $TokenNoindex)
 Write-SynthFile 'docs/cache/CACHEDIR.TAG' ($CacheTagSignature + "`n# Cached data`n")
@@ -148,6 +155,7 @@ $codeMain = (@(
     ('    return "' + $TokenCodeMain + '"')
 ) -join "`n") + "`n"
 Write-SynthFile 'code-root/app/main.py' $codeMain
+Write-SynthFile 'code-root/shared-code.md' (New-DocContent 'Shared code' $TokenShared)
 Write-SynthFile 'code-root/app/scratch.py' ("# Ignored by .gitignore; must not be code-indexed.`n`n" + $TokenScratch + " = 1`n")
 Write-SynthFile 'code-root/generated/gen-output.py' ("# Generated code; must not be code-indexed.`n`n" + $TokenGenerated + " = 2`n")
 
@@ -180,6 +188,8 @@ $manifest = [ordered]@{
         mutableAfter  = $TokenAfter
         deletable    = $TokenDeletable
         rename       = $TokenRename
+        shared       = $TokenShared
+        marker       = $TokenMarker
         hidden       = $TokenHidden
         noindex      = $TokenNoindex
         cache        = $TokenCache
@@ -196,10 +206,13 @@ $manifest = [ordered]@{
         @{ id = 'main-mutable';      token = $TokenBefore;    scope = 'main'; expect = 'hit';  path = 'docs/mutable.md' }
         @{ id = 'main-deletable';    token = $TokenDeletable; scope = 'main'; expect = 'hit';  path = 'docs/deletable.md' }
         @{ id = 'main-rename';       token = $TokenRename;    scope = 'main'; expect = 'hit';  path = 'docs/rename-me.md' }
+        @{ id = 'main-shared';       token = $TokenShared;    scope = 'main'; expect = 'hit';  path = 'docs/shared-token.md' }
+        @{ id = 'main-marker';       token = $TokenMarker;    scope = 'main'; expect = 'hit';  path = 'docs/marker/marker-doc.md' }
         @{ id = 'main-hidden';       token = $TokenHidden;    scope = 'main'; expect = 'miss'; path = 'docs/.hidden-dir/hidden.md' }
         @{ id = 'main-noindex';      token = $TokenNoindex;   scope = 'main'; expect = 'miss'; path = 'docs/blocked.noindex/blocked.md' }
         @{ id = 'main-cache';        token = $TokenCache;     scope = 'main'; expect = 'miss'; path = 'docs/cache/cached.md' }
         @{ id = 'code-main';         token = $TokenCodeMain;  scope = 'code'; expect = 'hit';  path = 'code-root/app/main.py' }
+        @{ id = 'code-shared';       token = $TokenShared;    scope = 'code'; expect = 'hit';  path = 'code-root/shared-code.md' }
         @{ id = 'code-scratch';      token = $TokenScratch;   scope = 'code'; expect = 'miss'; path = 'code-root/app/scratch.py' }
         @{ id = 'code-generated';    token = $TokenGenerated; scope = 'code'; expect = 'miss'; path = 'code-root/generated/gen-output.py' }
     )
@@ -212,6 +225,12 @@ $manifest = [ordered]@{
         renameFrom   = 'docs/rename-me.md'
         renameTo     = 'docs/renamed.md'
         renameToken  = $TokenRename
+    }
+    markerToggle = [ordered]@{
+        dir         = 'docs/marker'
+        file        = 'docs/marker/marker-doc.md'
+        token       = $TokenMarker
+        packageJson = 'docs/marker/package.json'
     }
     files = @($script:CreatedFiles.ToArray())
 }
