@@ -336,7 +336,10 @@ enum GitFiles {
         // the user's config files are left out, so no config git reads here can run anything.
         #if os(Windows)
         let nullDevice = "NUL"
-        let inheritedPath = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"
+        // Windows calls it "Path", and names are case-insensitive.
+        let inheritedPath = ProcessInfo.processInfo.environment["PATH"]
+            ?? ProcessInfo.processInfo.environment.first { $0.key.lowercased() == "path" }?.value
+            ?? "/usr/bin:/bin"
         #else
         let nullDevice = "/dev/null"
         let inheritedPath = "/usr/bin:/bin"

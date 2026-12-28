@@ -153,7 +153,9 @@ public struct FolderSelection: Equatable, Sendable {
             for candidate in [trimmed, real] {
                 if let main = worktreeMainPath(candidate) {
                     out.append(main)
+                    out.append(upperDrive(main))
                     out.append(realPath(main))
+                    out.append(upperDrive(realPath(main)))
                 }
             }
         }
