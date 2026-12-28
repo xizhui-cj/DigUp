@@ -1888,17 +1888,25 @@ fn make_tray(app: &AppHandle, shell: &Arc<Shell>) -> tauri::Result<()> {
             // Windows (and trays on Linux that report clicks): a left click toggles the search panel, anchored to
             // the tray icon's rect, unless the person chose the window instead (Settings → General); the menu is
             // on the other button.
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, rect, .. } = event {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, position, rect, .. } = event {
                 if !cfg!(target_os = "macos") {
                     let app = tray.app_handle();
                     if app.state::<Arc<Shell>>().settings.lock().unwrap().tray_click != "window" {
-                        // tray-icon 0.25's Rect: position PhysicalPosition<f64>, size PhysicalSize<u32>.
-                        let tray_rect = panel_layout::Rect {
-                            x: rect.position.x.round() as i32,
-                            y: rect.position.y.round() as i32,
-                            w: rect.size.width as i32,
-                            h: rect.size.height as i32,
+                        // Tauri's Rect wraps tray-icon's rect as Position/Size enums (tauri's From for
+                        // TrayIconEvent): real tray events arrive Physical (PhysicalPosition<i32>,
+                        // PhysicalSize<u32>). A Logical rect (only from a hand-made event) is converted with
+                        // the scale of the screen at the click point, falling back to 1.0 when none is found.
+                        let scale = app.monitor_from_point(position.x, position.y).ok().flatten()
+                            .map(|screen| screen.scale_factor()).filter(|scale| *scale > 0.0).unwrap_or(1.0);
+                        let pos = match rect.position {
+                            tauri::Position::Physical(pos) => pos,
+                            tauri::Position::Logical(pos) => pos.to_physical::<i32>(scale),
                         };
+                        let size = match rect.size {
+                            tauri::Size::Physical(size) => size,
+                            tauri::Size::Logical(size) => size.to_physical::<u32>(scale),
+                        };
+                        let tray_rect = panel_layout::Rect { x: pos.x, y: pos.y, w: size.width as i32, h: size.height as i32 };
                         toggle_panel_at(app, Some(tray_rect));
                     } else {
                         show_window_or_setup(app);
