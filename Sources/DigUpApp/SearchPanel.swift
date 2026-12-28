@@ -27,9 +27,7 @@ final class SearchPanelController {
     static let expandedHeight: CGFloat = 480
     static let rowsPerGroup = 6
     static let typingPause: Duration = .milliseconds(120)
-    /// It fades in and out, like Spotlight's panel.
-    static let fadeIn: TimeInterval = 0.15
-    static let fadeOut: TimeInterval = 0.12
+    var transition: MenuTransition { app.statusMenu.transition }
     /// The selectable row that folds and unfolds the weaker matches.
     static let weakerToggle = "\u{0}weaker"
 
@@ -102,6 +100,8 @@ final class SearchPanelController {
         shownAt = started
         engine.prewarm()
         let window = self.window ?? makeWindow()
+        resizeTask?.cancel()
+        resizeTarget = nil
         placeWindow(window)
         if AppController.offscreen { return }
         // With a window open the app is regular (it has the Dock icon), and a regular app's windows don't join another
@@ -117,12 +117,10 @@ final class SearchPanelController {
         fading = false   // shown again while it faded out: it comes back from where it got to
         window.ignoresMouseEvents = false
         window.canHide = true
-        if !window.isVisible { window.alphaValue = 0 }
+        let fresh = !window.isVisible
+        window.contentView?.layoutSubtreeIfNeeded()
+        transition.reveal(true, in: window, fresh: fresh)
         window.makeKeyAndOrderFront(nil)
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = Self.fadeIn
-            window.animator().alphaValue = 1
-        }
         if let field {
             window.makeFirstResponder(field)
             field.currentEditor()?.selectAll(nil)   // like Spotlight: the last query, selected
@@ -152,23 +150,17 @@ final class SearchPanelController {
         guard let window, window.isVisible, !fading else { return }
         fading = true
         window.ignoresMouseEvents = true
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = Self.fadeOut
-            window.animator().alphaValue = 0
-        } completionHandler: { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, self.fading else { return }   // shown again meanwhile
-                self.fading = false
-                window.orderOut(nil)
-                window.canHide = true
-                if self.withoutDockIcon {
-                    self.withoutDockIcon = false
-                    // Back, unless the window it stepped away for closed meanwhile.
-                    if NSApp.windows.contains(where: {
-                        $0 !== window && $0.level == .normal && ($0.isVisible || $0.isMiniaturized)
-                    }) {
-                        NSApp.setActivationPolicy(.regular)
-                    }
+        transition.reveal(false, in: window) { [weak self] in
+            guard let self, self.fading else { return }
+            self.fading = false
+            window.orderOut(nil)
+            window.canHide = true
+            if self.withoutDockIcon {
+                self.withoutDockIcon = false
+                if NSApp.windows.contains(where: {
+                    $0 !== window && $0.level == .normal && ($0.isVisible || $0.isMiniaturized)
+                }) {
+                    NSApp.setActivationPolicy(.regular)
                 }
             }
         }
@@ -462,6 +454,14 @@ final class SearchPanelController {
 
     // MARK: Window
 
+    /// Pay for SwiftUI layout before the first press, without activating or loading a model.
+    func prepareForFirstPress() {
+        guard window == nil, !AppController.offscreen else { return }
+        let panel = makeWindow()
+        panel.contentView?.layoutSubtreeIfNeeded()
+        panel.contentView?.displayIfNeeded()
+    }
+
     private func makeWindow() -> SearchPanelWindow {
         let window = SearchPanelWindow()
         let hosting = NSHostingView(rootView: SearchPanelView(controller: self))
@@ -471,38 +471,54 @@ final class SearchPanelController {
         return window
     }
 
+    private(set) var resultHeight = SearchPanelController.expandedHeight
+
     private var desiredHeight: CGFloat {
         query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Self.fieldHeight : Self.expandedHeight
     }
 
-    /// Centered on the screen with the pointer, a little above the middle, like Spotlight.
     private func placeWindow(_ window: NSWindow) {
-        let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
+        let anchor = app.statusMenu.searchAnchor
+        let pointer = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.main
         let area = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let top = area.maxY - area.height * 0.16
-        let height = desiredHeight
-        window.setFrame(NSRect(x: area.midX - Self.width / 2, y: top - height, width: Self.width, height: height),
-                        display: true)
+        resultHeight = min(Self.expandedHeight, area.height - 20)
+        let frame = MenuPanelLayout.frame(in: area, anchor: anchor, height: desiredHeight)
+        window.setFrame(frame, display: true)
     }
 
-    /// Grows or shrinks downward, keeping the search field where it is.
+    @ObservationIgnored private var resizeTask: Task<Void, Never>?
+
+    @ObservationIgnored private var resizeTarget: CGFloat?
+
+    /// Interpolate only the lower edge. Use the current height on reversals.
     private func resizeWindow() {
-        guard let window else { return }
-        let height = desiredHeight
-        guard abs(window.frame.height - height) > 0.5 else { return }
-        // Not in the middle of a SwiftUI update: resizing from inside one sizes the view wrong.
-        DispatchQueue.main.async {
-            var frame = window.frame
-            frame.origin.y += frame.height - height
-            frame.size.height = height
-            window.setFrame(frame, display: true)
+        // Keyword and semantic results for the same query share one expansion.
+        guard resizeTarget != desiredHeight else { return }
+        resizeTarget = desiredHeight
+        resizeTask?.cancel()
+        resizeTask = Task { @MainActor [weak self] in
+            guard let self, let window else { return }
+            let initial = window.frame
+            let bottom = (window.screen?.visibleFrame.minY ?? 0) + 10
+            let target = min(desiredHeight, max(Self.fieldHeight, initial.maxY - bottom))
+            guard abs(initial.height - target) > 0.5 else { return }
+            let start = CACurrentMediaTime()
+            let animate = window.isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            while !Task.isCancelled {
+                let t = animate ? min(1, (CACurrentMediaTime() - start) / 0.20) : 1
+                let h = (initial.height + (target - initial.height) * (1 - pow(1 - t, 3))).rounded()
+                window.setFrame(NSRect(x: initial.minX, y: initial.maxY - h, width: initial.width, height: h), display: true)
+                if t >= 1 { return }
+                try? await Task.sleep(for: .milliseconds(8))
+            }
         }
     }
 
     /// Glass (or vibrancy before macOS 26) behind the SwiftUI content. The content sits beside the glass rather than
     /// inside it, since NSGlassEffectView resizes its contentView itself.
     private static func background(containing content: NSView) -> NSView {
-        let radius: CGFloat = 18
+        let radius = MenuTransition.radius
         let backdrop: NSView
         if #available(macOS 26.0, *) {
             let glass = NSGlassEffectView()
@@ -518,18 +534,27 @@ final class SearchPanelController {
             effect.layer?.masksToBounds = true
             backdrop = effect
         }
+        let root = NSView()
+        root.wantsLayer = true
+        root.layer?.masksToBounds = true
         let container = NSView()
+        container.wantsLayer = true
+        container.layer?.cornerRadius = radius
+        container.layer?.cornerCurve = .continuous
+        container.layer?.masksToBounds = true
+        container.autoresizingMask = [.width, .height]
+        root.addSubview(container)
         for view in [backdrop, content] {
             view.frame = container.bounds
             view.autoresizingMask = [.width, .height]
             container.addSubview(view)
         }
-        return container
+        return root
     }
 
     /// Draws the panel into a PNG (see `Snapshot`); the glass doesn't draw that way, so it's on the window color.
     func snapshot(to url: URL) throws {
-        try Snapshot.write(window, to: url, cornerRadius: 18)
+        try Snapshot.write(window, to: url, cornerRadius: MenuTransition.radius)
     }
 }
 

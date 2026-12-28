@@ -96,16 +96,56 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     var onPauseChanged: (Bool) -> Void = { _ in }
     var onCheckForUpdates: () -> Void = {}
     private var shownProgress: Double?
+    private var hasImage = false
     private var shownPaused = false
     private var shownUpdate = false
+    let transition = MenuTransition()
+    var onMenuOpen: () -> Void = {}
+    var onToggle: () -> Void = {}
+
+    /// The status button's bounds in screen coordinates, for positioning Search.
+    var searchAnchor: NSRect? {
+        guard let button = statusItem.button, let window = button.window else { return nil }
+        return window.convertToScreen(button.convert(button.bounds, to: nil))
+    }
 
     init(model: AppModel) {
         self.model = model
         super.init()
         menu.delegate = self
-        statusItem.menu = menu
+        if let button = statusItem.button {
+            button.target = self
+            button.action = #selector(statusButtonClicked(_:))
+            statusItem.length = 32
+            button.sendAction(on: [.leftMouseDown, .rightMouseDown])
+            button.setAccessibilityLabel("DigUp")
+            button.setAccessibilityHelp("Click to toggle search. Right-click for the menu.")
+        }
         refreshButton()
+        transition.install(on: statusItem)
         observeModel()
+    }
+
+    @objc private func statusButtonClicked(_ sender: NSStatusBarButton) {
+        handleClick(sender, event: NSApp.currentEvent)
+    }
+
+    private func handleClick(_ sender: NSStatusBarButton, event: NSEvent?) {
+        if event?.type == .rightMouseDown || event?.modifierFlags.contains(.control) == true {
+            showMenu(from: sender)
+        } else {
+            onToggle()
+        }
+    }
+
+    private func showMenu(from button: NSStatusBarButton) {
+        button.highlight(true)
+        defer { button.highlight(false) }
+        _ = menu.popUp(positioning: nil, at: NSPoint(x: button.bounds.minX, y: button.bounds.minY), in: button)
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        onMenuOpen()
     }
 
     private func observeModel() {
@@ -125,8 +165,10 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         guard let button = statusItem.button else { return }
         let progress = model.progress.map { ($0 * 50).rounded() / 50 }   // redraw in 2% steps, not every file
         let paused = model.status.paused, update = model.updateAvailable != nil
-        if progress != shownProgress || paused != shownPaused || update != shownUpdate || button.image == nil {
-            button.image = StatusIcon.image(progress: progress, paused: paused, update: update)
+        if progress != shownProgress || paused != shownPaused || update != shownUpdate || !hasImage {
+            let image = StatusIcon.image(progress: progress, paused: paused, update: update)
+            button.image = image
+            hasImage = true
             shownProgress = progress
             shownPaused = paused
             shownUpdate = update
@@ -255,4 +297,66 @@ func ActionMenuItem(_ title: String, key: String = "", handler: @escaping () -> 
     item.target = action
     item.representedObject = action  // `target` is weak; this keeps the action alive
     return item
+}
+
+/// Exercise the real toggle and NSMenu without injecting input into other applications.
+extension StatusMenuController {
+    func probeMenuClicks(panel: SearchPanelController) async {
+        guard let button = statusItem.button, let window = button.window else { return }
+        func click(_ count: Int, type: NSEvent.EventType = .leftMouseDown) {
+            let event = NSEvent.mouseEvent(with: type, location: .zero, modifierFlags: [],
+                                           timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: window.windowNumber, context: nil,
+                                           eventNumber: count, clickCount: count, pressure: 0)
+            handleClick(button, event: event)
+        }
+        let wait = Duration.milliseconds(350)
+        panel.hide()
+        try? await Task.sleep(for: .milliseconds(300))
+        let start = CACurrentMediaTime()
+        click(1)
+        log("portal probe immediate=\(panel.isVisible) ms=\((CACurrentMediaTime() - start) * 1000)")
+        try? await Task.sleep(for: .milliseconds(80))
+        if let layer = NSApp.window(withWindowNumber: panel.windowNumber)?.contentView?.subviews.first?.layer {
+            if let live = layer.presentation() {
+                log("portal probe opening x=\(live.transform.m41) y=\(live.transform.m42) widthScale=\(live.transform.m11) radius=\(layer.cornerRadius)")
+            }
+        }
+        try? await Task.sleep(for: wait)
+        if let frame = NSApp.window(withWindowNumber: panel.windowNumber)?.frame, let anchor = searchAnchor {
+            log("portal probe single visible=\(panel.isVisible) anchor=\(anchor) panel=\(frame)")
+        }
+        if let field = panel.field, let host = field.window {
+            var positions: [CGFloat] = []
+            var heights: [CGFloat] = []
+            for query in ["这", "", "violetstone", ""] {
+                panel.query = query
+                for _ in 0..<20 {
+                    try? await Task.sleep(for: .milliseconds(16))
+                    positions.append(host.convertToScreen(field.convert(field.bounds, to: nil)).midY)
+                    heights.append(host.frame.height)
+                }
+            }
+            log("portal probe fieldY=\(positions.min() ?? 0)...\(positions.max() ?? 0) height=\(heights.min() ?? 0)...\(heights.max() ?? 0)")
+        }
+        click(1)
+        try? await Task.sleep(for: .milliseconds(300))
+        log("portal probe second visible=\(panel.isVisible)")
+        click(1)
+        try? await Task.sleep(for: .milliseconds(60))
+        click(2)
+        try? await Task.sleep(for: wait)
+        log("portal probe rapid pair visible=\(panel.isVisible) ordered=\(NSApp.window(withWindowNumber: panel.windowNumber)?.isVisible == true)")
+        let close = Timer(timeInterval: 0.35, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                log("portal probe menu items=\(self.menu.items.map(\.title))")
+                self.menu.cancelTracking()
+            }
+        }
+        RunLoop.main.add(close, forMode: .common)
+        click(1, type: .rightMouseDown)
+        try? await Task.sleep(for: wait)
+        log("portal probe secondary searchVisible=\(panel.isVisible)")
+    }
 }

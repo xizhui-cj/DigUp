@@ -6,21 +6,27 @@ struct SearchPanelView: View {
     @Bindable var controller: SearchPanelController
 
     var body: some View {
-        VStack(spacing: 0) {
+        // Keep the search field outside the results' size negotiation. The
+        // window reveals a fully laid out list, even on the first 56-point frame.
+        GeometryReader { bounds in
             header
+                .frame(width: bounds.size.width)
             if controller.phase != .empty {
-                Divider()
-                content
-                    .frame(maxHeight: .infinity)
-                Divider()
-                footer
+                VStack(spacing: 0) {
+                    Divider()
+                    content.frame(maxHeight: .infinity)
+                    Divider()
+                    footer
+                }
+                .frame(width: bounds.size.width,
+                       height: max(0, controller.resultHeight - SearchPanelController.fieldHeight),
+                       alignment: .top)
+                .offset(y: SearchPanelController.fieldHeight)
             }
         }
-        .frame(width: SearchPanelController.width)
-        .frame(maxHeight: .infinity, alignment: .top)
         // Glass alone is too see-through over busy backgrounds.
         .background(Color(nsColor: .windowBackgroundColor).opacity(0.75))
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: MenuTransition.radius, style: .continuous))
     }
 
     private var header: some View {
@@ -29,7 +35,7 @@ struct SearchPanelView: View {
             Image(systemName: controller.isCode ? FileKind.code.symbol : "magnifyingglass")
                 .font(.system(size: controller.isCode ? 17 : 20, weight: .semibold))
                 .foregroundStyle(Brand.gradient)
-                .frame(width: 24)
+                .frame(width: 24, height: 24)
                 .help(controller.isCode ? "Searching your code" : "")
             // With code search on, one example is code's: nothing else in the panel shows "code:".
             SearchField(text: $controller.query, fontSize: 22,

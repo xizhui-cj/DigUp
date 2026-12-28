@@ -63,6 +63,11 @@ final class AppController {
         settingsWindow = SettingsWindowController(app: self)
         activityWindow = ActivityWindowController(app: self)
         statusMenu = StatusMenuController(model: model)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            self?.panel.prepareForFirstPress()
+        }
+        statusMenu.onToggle = { [weak self] in self?.panel.toggle() }
+        statusMenu.onMenuOpen = { [weak self] in self?.panel.hide() }
         statusMenu.onSearch = { [weak self] in self?.panel.show() }
         statusMenu.onOpenWindow = { [weak self] in self?.showSearchWindow() }
         statusMenu.onActivity = { [weak self] in self?.activityWindow.show() }

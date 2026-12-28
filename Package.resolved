@@ -1,6 +1,15 @@
 {
-  "originHash" : "23ef967e422558ab1161cd009bb19dc5cb4b48f087f3d588c0e253fedf19490f",
+  "originHash" : "0758cea08cae3ee30dd6f600c19085bbe167f3811a94fbe15c156a2b5aa2defb",
   "pins" : [
+    {
+      "identity" : "portal",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/Aeastr/Portal.git",
+      "state" : {
+        "revision" : "1dfaccaa60259baab3e8b11ba9de1a9ead0f057c",
+        "version" : "7.2.0"
+      }
+    },
     {
       "identity" : "sparkle",
       "kind" : "remoteSourceControl",
