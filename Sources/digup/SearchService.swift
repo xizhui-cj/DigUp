@@ -9,11 +9,12 @@ import Foundation
 ///   {"op":"search","q":…,"code":bool,"kinds":[…],"limit":n,"meaning":bool,"prefix_last":bool}
 ///       → {"hits":[…], "strong":n, "meaning":bool, "ms":{"embed":…,"search":…}}
 ///         `meaning` false: keyword-only (while typing, or while the encoder isn't ready); `strong`: the weaker-matches
-///         fold (`Searcher.strongCount`); each hit has the fields of `digup search --json` plus segment_id, modified,
-///         size and info.
+///         fold (`Searcher.strongCount`); each hit has the fields of `digup search --json` plus segment_ref, segment_id,
+///         modified, size and info.
 ///   {"op":"embed_ahead","q":…,"code":bool}   → {"ok":true}: embeds and caches the text (the panel sends what's typed so
 ///                                               far on every keystroke, so the pause's vector is usually ready)
-///   {"op":"text","segment":id,"code":bool}    → {"text":…}: the part of a file a hit points at, for the preview
+///   {"op":"text","segment":id,"code":bool} / {"op":"text","segment_ref":"code:<id>"} → {"text":…}: the part of a file
+///                                               a hit points at, for the preview (`segment_ref` selects the index: `code:`/`main:`)
 ///   {"op":"render","path":…,"kind":"pdf|video|image","loc":n,"pixels":n} → {"image":path}: a JPEG for a preview or a
 ///                                               thumbnail (a PDF's page `loc`, a video's frame at `loc` seconds, or a
 ///                                               picture a web view can't show, such as HEIC), made beside the requests
@@ -162,7 +163,8 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                     }
             }
             var reply: [String: Any] = [
-                "hits": hits.map(hitFields), "strong": Searcher.strongCount(hits), "meaning": vector != nil,
+                "hits": hits.map { hitFields($0, strong: nil, text: nil, segmentRef: "\(code ? "code:" : "main:")\($0.segmentID)") },
+                "strong": Searcher.strongCount(hits), "meaning": vector != nil,
                 "ms": ["embed": Int(embedded.timeIntervalSince(started) * 1000),
                        "search": Int(Date().timeIntervalSince(embedded) * 1000)],
             ]
@@ -172,8 +174,20 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
             _ = vector(for: request["q"] as? String ?? "", code: request["code"] as? Bool ?? false)
             return ["ok": true]
         case "text":
-            guard let segment = (request["segment"] as? NSNumber)?.int64Value else { throw CLIError("which segment?") }
-            let code = request["code"] as? Bool ?? false
+            var segment = (request["segment"] as? NSNumber)?.int64Value
+            var code = request["code"] as? Bool ?? false
+            if let ref = request["segment_ref"] as? String {
+                if ref.hasPrefix("code:") {
+                    code = true
+                    segment = Int64(ref.dropFirst("code:".count))
+                } else if ref.hasPrefix("main:") {
+                    code = false
+                    segment = Int64(ref.dropFirst("main:".count))
+                } else {
+                    segment = Int64(ref)
+                }
+            }
+            guard let segment else { throw CLIError("which segment?") }
             return ["text": try (code ? codeSearcher : searcher)?.text(ofSegment: segment) ?? NSNull()]
         case "reload":
             let hadVectors = searcher.vectorsLoaded
@@ -361,10 +375,11 @@ func hitFields(_ hit: SearchHit) -> [String: Any] {
     hitFields(hit, strong: nil, text: nil)
 }
 
-func hitFields(_ hit: SearchHit, strong: Bool?, text: String?) -> [String: Any] {
+func hitFields(_ hit: SearchHit, strong: Bool?, text: String?, segmentRef: String? = nil) -> [String: Any] {
     var row: [String: Any] = ["path": hit.path, "kind": hit.kind.rawValue, "segment": hit.segment.rawValue,
                               "segment_id": hit.segmentID, "score": hit.score, "modified": hit.modified,
                               "size": hit.size, "info": hit.info]
+    if let segmentRef { row["segment_ref"] = segmentRef }
     if let z = hit.z { row["z"] = z }
     if let cosine = hit.cosine { row["cosine"] = cosine }
     if let rank = hit.keywordRank { row["keyword_rank"] = rank }

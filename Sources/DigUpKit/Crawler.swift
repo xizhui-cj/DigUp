@@ -309,14 +309,16 @@ enum GitFiles {
         // the user's config files are left out, so no config git reads here can run anything.
         #if os(Windows)
         let nullDevice = "NUL"
+        let inheritedPath = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"
         #else
         let nullDevice = "/dev/null"
+        let inheritedPath = "/usr/bin:/bin"
         #endif
         process.arguments = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=\(nullDevice)", "-C", repo,
                              "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
         // Reading only: never wait for, or take, the repo's lock (an editor's git may be busy in it).
         process.environment = ["GIT_OPTIONAL_LOCKS": "0", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": nullDevice,
-                               "PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory()]
+                               "PATH": inheritedPath, "HOME": NSHomeDirectory()]
         let output = Pipe()
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice

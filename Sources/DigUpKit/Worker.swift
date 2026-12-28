@@ -59,7 +59,12 @@ public struct WorkerConfig: Sendable {
 
     /// The Python mlx-vlm worker in `folder` (the repo's `worker/`): the reference runtime for evals.
     public static func python(_ folder: URL) throws -> WorkerConfig {
+        #if os(Windows)
+        let python = folder.appendingPathComponent(".venv").appendingPathComponent("Scripts")
+            .appendingPathComponent("python.exe")
+        #else
         let python = folder.appendingPathComponent(".venv/bin/python")
+        #endif
         guard FileManager.default.isExecutableFile(atPath: python.path) else {
             throw WorkerError.notFound("worker environment missing; run: uv sync --project \(folder.path)")
         }
