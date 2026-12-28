@@ -1,65 +1,76 @@
 import AppKit
 import Portal
 
-/// Move the entire rounded surface as one layer. Neither endpoint relays out
-/// the field editor or moves the status glyph across windows.
-final class MenuTransition {
+/// Adapted from Portal 7.2.0 Experimental/MenuBar/PanelPresentation.swift.
+/// The display link drives the entire live panel, including its AppKit glass.
+final class MenuTransition: NSObject {
     private var selection: AnyObject?
-    private var revision = 0
+    private var motion = MenuSpring()
+    private var link: CADisplayLink?
+    private var lastFrame: TimeInterval?
+    private weak var surface: NSView?
+    private var completion: (@MainActor () -> Void)?
     static let radius: CGFloat = 20
 
     func install(on item: NSStatusItem) {
-        if #available(macOS 15, *) {
-            selection = StatusItemSelection(item: item)
-        }
+        if #available(macOS 15, *) { selection = StatusItemSelection(item: item) }
     }
 
     func reveal(_ visible: Bool, in window: NSWindow, fresh: Bool = false,
                 completion: @escaping @MainActor () -> Void = {}) {
-        revision += 1
-        let current = revision
-        if #available(macOS 15, *), let selection = selection as? StatusItemSelection {
-            selection.progress = visible ? 1 : 0
+        self.completion = completion
+        surface = window.contentView?.subviews.first
+        if fresh { motion = MenuSpring() }
+        motion.animate(to: visible ? 1 : 0)
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            motion.value = motion.target
+            motion.velocity = 0
         }
-        guard let surface = window.contentView?.subviews.first, let layer = surface.layer else {
-            completion()
-            return
-        }
-        let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        // Translate in the superview's coordinates. AppKit backing layers may
-        // have a (0, 0) anchor, so scaling them would pull the panel to the left.
-        let distance = min(42, surface.bounds.height * 0.55)
-        let above = surface.superview?.isFlipped == true ? -distance : distance
-        let compact = CATransform3DMakeTranslation(0, reduced ? 0 : above, 0)
-        let from = fresh ? compact : (layer.presentation()?.transform ?? layer.transform)
-        let opacity: Float = fresh ? 0 : (layer.presentation()?.opacity ?? layer.opacity)
-        let end = visible ? CATransform3DIdentity : compact
-        let duration = reduced ? 0.08 : (visible ? 0.27 : 0.17)
+        render()
+        if motion.settled { finish(); return }
+        guard link == nil else { return }
+        lastFrame = nil
+        let driver = window.displayLink(target: self, selector: #selector(step(_:)))
+        driver.add(to: .main, forMode: .common)
+        link = driver
+    }
+
+    @objc private func step(_ link: CADisplayLink) {
+        let previous = lastFrame ?? link.timestamp
+        let now = max(previous, link.targetTimestamp)
+        lastFrame = now
+        motion.tick(now - previous)
+        render()
+        if motion.settled { finish() }
+    }
+
+    private func render() {
+        guard let surface, let layer = surface.layer else { return }
+        // Equivalent of .scaleEffect(scale, anchor: .top). Backing layers
+        // can have a zero anchor. Compensate on both axes without moving
+        // AppKit's frame, including when results grow during the spring.
+        let scale = motion.scale
+        let anchor = layer.anchorPoint
+        let top: CGFloat = surface.superview?.isFlipped == true ? 0 : 1
+        var transform = CATransform3DMakeScale(scale, scale, 1)
+        transform.m41 = (0.5 - anchor.x) * layer.bounds.width * (1 - scale)
+        transform.m42 = (top - anchor.y) * layer.bounds.height * (1 - scale)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        CATransaction.setCompletionBlock { [weak self] in
-            DispatchQueue.main.async {
-                guard self?.revision == current else { return }
-                window.invalidateShadow()
-                completion()
-            }
+        layer.transform = transform
+        layer.opacity = Float(motion.opacity)
+        if #available(macOS 15, *), let selection = selection as? StatusItemSelection {
+            selection.progress = motion.progress
         }
-        layer.transform = end
-        layer.opacity = visible ? 1 : 0
-        let slide = CABasicAnimation(keyPath: "transform")
-        slide.fromValue = NSValue(caTransform3D: from)
-        slide.toValue = NSValue(caTransform3D: end)
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = opacity
-        fade.toValue = layer.opacity
-        let group = CAAnimationGroup()
-        slide.duration = duration
-        fade.duration = duration
-        group.animations = [slide, fade]
-        group.duration = duration
-        group.timingFunction = visible ? CAMediaTimingFunction(controlPoints: 0.18, 0.8, 0.28, 1)
-                                       : CAMediaTimingFunction(name: .easeIn)
-        layer.add(group, forKey: "panel")
         CATransaction.commit()
+    }
+
+    private func finish() {
+        link?.invalidate()
+        link = nil
+        surface?.window?.invalidateShadow()
+        let callback = completion
+        completion = nil
+        callback?()
     }
 }
