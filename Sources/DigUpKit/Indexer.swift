@@ -90,7 +90,9 @@ public final class Indexer {
     /// Crawls `roots` and reconciles the index: new files are queued, changed ones re-queued, moved ones re-pathed
     /// (no re-embedding), and files that are gone or newly excluded are removed.
     /// `changedPaths` limits reconciliation to their affected folders; nil requests a full sync, [] does nothing.
-    public func sync(_ roots: [URL], changedPaths: [String]? = nil) throws -> SyncSummary {
+    /// `progress` is forwarded to the crawl, so a caller can report how many entries the walk has checked so far.
+    public func sync(_ roots: [URL], changedPaths: [String]? = nil,
+                     progress: ((CrawlProgress) -> Void)? = nil) throws -> SyncSummary {
         let roots = roots.map { URL(fileURLWithPath: FolderSelection.crawlPath($0.path), isDirectory: true) }
         // A file event reconciles its containing directory: besides handling deletes and atomic saves, this
         // keeps folder-level rules (notably dataset detection) correct. Directory events walk that subtree.
@@ -124,7 +126,7 @@ public final class Indexer {
                 scopes.contains { FolderSelection.isInside(root.path, $0.path) }
             }
         } ?? roots
-        let crawl = Crawler.crawl(walkRoots, options: options, chosenRoots: roots)
+        let crawl = Crawler.crawl(walkRoots, options: options, chosenRoots: roots, progress: progress)
         let pathsToReconcile = scopes?.map(\.path) ?? roots.map(\.path)
         var summary = SyncSummary(crawl: crawl)
         guard !pathsToReconcile.isEmpty else {

@@ -45,6 +45,18 @@ public struct CrawlReport: Sendable {
     var omissionsByDirectory: [String: OmissionGroups] = [:]
 }
 
+/// Entries checked during a folder walk, including files that may later be skipped.
+/// The count is cumulative across roots and is not an indexing total.
+public struct CrawlProgress: Sendable, Equatable {
+    public let checked: Int
+    public let root: String?
+
+    public init(checked: Int, root: String?) {
+        self.checked = checked
+        self.root = root
+    }
+}
+
 /// Walks the chosen folders and applies `Rules`. Reads metadata only, never file contents (except the 600-byte
 /// sniff that tells a real MPEG-TS video from a TypeScript file).
 ///
@@ -56,7 +68,8 @@ public enum Crawler {
     public static func canList(_ url: URL) -> Bool { FileSystem.canList(url.path) }
 
     /// `chosenRoots` preserves selection boundaries and folder-level rules when `roots` are partial walk scopes.
-    public static func crawl(_ roots: [URL], options: IndexOptions, chosenRoots: [URL]? = nil) -> CrawlReport {
+    public static func crawl(_ roots: [URL], options: IndexOptions, chosenRoots: [URL]? = nil,
+                             progress: ((CrawlProgress) -> Void)? = nil) -> CrawlReport {
         let fm = FileManager.default
         let home = FolderSelection.crawlPath(fm.homeDirectoryForCurrentUser.path)
         let keys = FileSystem.crawlKeys
@@ -89,10 +102,15 @@ public enum Crawler {
         let chosen = (chosenRoots ?? roots).map { FolderSelection.crawlPath($0.path) }
         let rootPaths = Set(chosen)
         let excluded = options.excludedFolders.map(FolderSelection.crawlPath)
+        var checked = 0
+        let clock = ContinuousClock()
+        var lastUpdate = clock.now
 
         for input in roots {
             let path = FolderSelection.crawlPath(input.path)
             let root = URL(fileURLWithPath: path, isDirectory: true)
+            progress?(CrawlProgress(checked: checked, root: root.path))
+            lastUpdate = clock.now
             if Rules.isCacheDirectory(root) {
                 report.skippedFolders["cache folder", default: 0] += 1
                 record("folders cache folder", path: root.path, under: root.path, folder: true)
@@ -201,6 +219,14 @@ public enum Crawler {
             // URL resource values are autoreleased; draining per file keeps a big walk from piling them up (the app
             // crawls on a background queue whose pool only drains when the whole sync is done).
             while let url = autoreleasepool(invoking: { walker.nextObject() as? URL }) {
+                if let progress {
+                    checked += 1
+                    let now = clock.now
+                    if now - lastUpdate >= .milliseconds(250) {
+                        progress(CrawlProgress(checked: checked, root: root.path))
+                        lastUpdate = now
+                    }
+                }
                 autoreleasepool {
                     visit(url)
                 }
@@ -241,6 +267,7 @@ public enum Crawler {
             }
         }
         report.candidates = kept
+        progress?(CrawlProgress(checked: checked, root: nil))
         return report
     }
 }
