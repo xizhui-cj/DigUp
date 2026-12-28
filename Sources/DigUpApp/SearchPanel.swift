@@ -101,6 +101,7 @@ final class SearchPanelController {
         engine.prewarm()
         let window = self.window ?? makeWindow()
         resizeTask?.cancel()
+        resizeTarget = nil
         placeWindow(window)
         if AppController.offscreen { return }
         // With a window open the app is regular (it has the Dock icon), and a regular app's windows don't join another
@@ -470,6 +471,8 @@ final class SearchPanelController {
         return window
     }
 
+    private(set) var resultHeight = SearchPanelController.expandedHeight
+
     private var desiredHeight: CGFloat {
         query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Self.fieldHeight : Self.expandedHeight
     }
@@ -479,14 +482,20 @@ final class SearchPanelController {
         let pointer = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.main
         let area = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        resultHeight = min(Self.expandedHeight, area.height - 20)
         let frame = MenuPanelLayout.frame(in: area, anchor: anchor, height: desiredHeight)
         window.setFrame(frame, display: true)
     }
 
     @ObservationIgnored private var resizeTask: Task<Void, Never>?
 
+    @ObservationIgnored private var resizeTarget: CGFloat?
+
     /// Interpolate only the lower edge. Use the current height on reversals.
     private func resizeWindow() {
+        // Keyword and semantic results for the same query share one expansion.
+        guard resizeTarget != desiredHeight else { return }
+        resizeTarget = desiredHeight
         resizeTask?.cancel()
         resizeTask = Task { @MainActor [weak self] in
             guard let self, let window else { return }
@@ -527,6 +536,7 @@ final class SearchPanelController {
         }
         let root = NSView()
         root.wantsLayer = true
+        root.layer?.masksToBounds = true
         let container = NSView()
         container.wantsLayer = true
         container.layer?.cornerRadius = radius

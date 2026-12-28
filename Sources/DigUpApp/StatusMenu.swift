@@ -318,11 +318,26 @@ extension StatusMenuController {
         log("portal probe immediate=\(panel.isVisible) ms=\((CACurrentMediaTime() - start) * 1000)")
         try? await Task.sleep(for: .milliseconds(80))
         if let layer = NSApp.window(withWindowNumber: panel.windowNumber)?.contentView?.subviews.first?.layer {
-            log("portal probe opening scale=\(layer.presentation()?.transform.m11 ?? 0) radius=\(layer.cornerRadius)")
+            if let live = layer.presentation() {
+                log("portal probe opening x=\(live.transform.m41) y=\(live.transform.m42) widthScale=\(live.transform.m11) radius=\(layer.cornerRadius)")
+            }
         }
         try? await Task.sleep(for: wait)
         if let frame = NSApp.window(withWindowNumber: panel.windowNumber)?.frame, let anchor = searchAnchor {
             log("portal probe single visible=\(panel.isVisible) anchor=\(anchor) panel=\(frame)")
+        }
+        if let field = panel.field, let host = field.window {
+            var positions: [CGFloat] = []
+            var heights: [CGFloat] = []
+            for query in ["这", "", "violetstone", ""] {
+                panel.query = query
+                for _ in 0..<20 {
+                    try? await Task.sleep(for: .milliseconds(16))
+                    positions.append(host.convertToScreen(field.convert(field.bounds, to: nil)).midY)
+                    heights.append(host.frame.height)
+                }
+            }
+            log("portal probe fieldY=\(positions.min() ?? 0)...\(positions.max() ?? 0) height=\(heights.min() ?? 0)...\(heights.max() ?? 0)")
         }
         click(1)
         try? await Task.sleep(for: .milliseconds(300))

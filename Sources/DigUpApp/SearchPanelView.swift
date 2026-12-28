@@ -6,18 +6,24 @@ struct SearchPanelView: View {
     @Bindable var controller: SearchPanelController
 
     var body: some View {
-        VStack(spacing: 0) {
+        // Keep the search field outside the results' size negotiation. The
+        // window reveals a fully laid out list, even on the first 56-point frame.
+        GeometryReader { bounds in
             header
+                .frame(width: bounds.size.width)
             if controller.phase != .empty {
-                Divider()
-                content
-                    .frame(maxHeight: .infinity)
-                Divider()
-                footer
+                VStack(spacing: 0) {
+                    Divider()
+                    content.frame(maxHeight: .infinity)
+                    Divider()
+                    footer
+                }
+                .frame(width: bounds.size.width,
+                       height: max(0, controller.resultHeight - SearchPanelController.fieldHeight),
+                       alignment: .top)
+                .offset(y: SearchPanelController.fieldHeight)
             }
         }
-        .frame(maxWidth: .infinity)
-        .frame(maxHeight: .infinity, alignment: .top)
         // Glass alone is too see-through over busy backgrounds.
         .background(Color(nsColor: .windowBackgroundColor).opacity(0.75))
         .clipShape(RoundedRectangle(cornerRadius: MenuTransition.radius, style: .continuous))
