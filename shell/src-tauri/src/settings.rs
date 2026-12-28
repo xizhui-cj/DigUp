@@ -33,7 +33,8 @@ pub struct Settings {
     pub delete_code_index: bool,
     /// Where the window was left, for the next time it opens.
     pub window: Option<WindowPlace>,
-    /// A click on the tray icon (Windows): "panel" shows the search panel, anything else opens the window.
+    /// A click on the tray icon (Windows): "" (the new default) shows the search panel, "window" opens the
+    /// window. Existing "" settings migrate to the panel behavior (noted in the release notes).
     pub tray_click: String,
     /// The daily check for updates was turned off (Settings → General; it's on by default).
     pub update_checks_off: bool,

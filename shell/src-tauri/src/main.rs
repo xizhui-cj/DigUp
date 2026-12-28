@@ -11,6 +11,7 @@ mod editors;
 mod helper;
 mod hotkey;
 mod hours;
+mod panel_layout;
 mod moments;
 mod options;
 mod settings;
@@ -32,7 +33,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
@@ -47,6 +48,16 @@ const FIELD_HEIGHT: f64 = 56.0;
 /// The window's label.
 const WINDOW: &str = "main";
 
+/// Where the panel was last anchored to the tray icon (physical pixels, panel_layout::frame's inputs): kept so
+/// `panel_height` can recompute the panel's place as its height changes without asking the tray again.
+#[derive(Clone, Copy, Debug)]
+struct PanelPlacement {
+    work: panel_layout::Rect,
+    full: panel_layout::Rect,
+    tray: panel_layout::Rect,
+    scale: f64,
+}
+
 /// What the commands and events share.
 struct Shell {
     options: Options,
@@ -59,6 +70,13 @@ struct Shell {
     wayland: bool,
     /// The panel's window now: PANEL, or CENTERED_PANEL when it fills the screen.
     panel_label: Mutex<&'static str>,
+    /// The tray icon's physical rect at its last click (panel_layout::Rect): reused by anchorless shows
+    /// (hotkey, Search…) after checking it still falls on some screen.
+    tray_rect: Mutex<Option<panel_layout::Rect>>,
+    /// Where the panel was last anchored to the tray (see PanelPlacement); none when it wasn't anchored.
+    panel_placement: Mutex<Option<PanelPlacement>>,
+    /// The panel's height in logical pixels, as `panel_height` last reported it (the field alone at first).
+    panel_height_logical: Mutex<f64>,
     search: SearchService,
     index: IndexService,
     model: ModelDownload,
@@ -359,6 +377,8 @@ fn finish_setup(app: AppHandle, shell: State<'_, Arc<Shell>>) -> Result<(), Stri
     if first {
         let mut settings = shell.settings.lock().unwrap();
         settings.set_up = true;
+        // A fresh install doesn't check for updates on its own (Settings → General can turn it on).
+        settings.update_checks_off = true;
         settings.save(&shell.settings_path).map_err(|error| format!("can't save the settings: {error}"))?;
     }
     // The first setup has DigUp open at login (it lives in the tray; Settings turns that off), as the Mac app does.
@@ -476,12 +496,75 @@ fn hide_panel(app: AppHandle) {
     }
 }
 
-/// The panel grows to show results and shrinks back to its field.
-#[tauri::command]
-fn panel_height(app: AppHandle, height: f64) {
-    if let Some(panel) = panel_window(&app) {
-        let _ = panel.set_size(LogicalSize::new(PANEL_WIDTH, height.clamp(FIELD_HEIGHT, 640.0)));
+/// Whether the system's animation preference asks for reduced motion, asked fresh each time: on Windows
+/// `SPI_GETCLIENTAREAANIMATION` writes TRUE to its BOOL when client-area animations are *enabled*, so reduced
+/// motion is that BOOL being FALSE (Settings → Accessibility → Visual effects → Animation effects off). A
+/// failed query leaves the initialized TRUE, hence false. Elsewhere, false.
+#[cfg(windows)]
+fn reduce_motion() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION};
+    let mut animations_enabled: i32 = 1;
+    unsafe {
+        let _ = SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            &mut animations_enabled as *mut i32 as *mut std::ffi::c_void,
+            0,
+        );
     }
+    animations_enabled == 0
+}
+
+#[cfg(not(windows))]
+fn reduce_motion() -> bool {
+    false
+}
+
+/// The panel grows to show results and shrinks back to its field. The target height is stored first (the next
+/// show starts from it, anchored or not). Anchored to the tray, visible and not reduced-motion, the resize is
+/// animated on a new thread: 200 ms of cubic ease-out (`1 - (1 - t)^3`) in 8 ms steps, each frame recomputing
+/// the frame from the stored placement so the panel stays pinned to the tray as it grows. Otherwise the size
+/// is set at once, recomputing the place once from the placement when there is one.
+#[tauri::command]
+fn panel_height(app: AppHandle, shell: State<'_, Arc<Shell>>, height: f64) {
+    let target = height.clamp(FIELD_HEIGHT, 640.0);
+    let old = {
+        let mut stored = shell.panel_height_logical.lock().unwrap();
+        let old = *stored;
+        *stored = target;
+        old
+    };
+    let Some(panel) = panel_window(&app) else { return };
+    let placement = *shell.panel_placement.lock().unwrap();
+    let centered = panel.label() == CENTERED_PANEL;
+    let visible = panel.is_visible().unwrap_or(false);
+    if placement.is_some() && !centered && visible && !reduce_motion() {
+        let placement = placement.unwrap();
+        let app = app.clone();
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            loop {
+                let t = (started.elapsed().as_secs_f64() / 0.200).min(1.0);
+                let eased = 1.0 - (1.0 - t).powi(3);
+                let current = old + (target - old) * eased;
+                if let Some(panel) = panel_window(&app) {
+                    let (frame, _) = panel_layout::frame(placement.work, placement.full, placement.tray, placement.scale, current);
+                    let _ = panel.set_position(PhysicalPosition::new(frame.x, frame.y));
+                    let _ = panel.set_size(PhysicalSize::new(frame.w.max(0) as u32, frame.h.max(0) as u32));
+                }
+                if t >= 1.0 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(8));
+            }
+        });
+        return;
+    }
+    if let Some(placement) = placement {
+        let (frame, _) = panel_layout::frame(placement.work, placement.full, placement.tray, placement.scale, target);
+        let _ = panel.set_position(PhysicalPosition::new(frame.x, frame.y));
+    }
+    let _ = panel.set_size(LogicalSize::new(PANEL_WIDTH, target));
 }
 
 /// Where the page drew the panel in a window that fills the screen (wayland.rs): only there does it take the pointer.
@@ -553,6 +636,13 @@ fn open_window(app: AppHandle, shell: State<'_, Arc<Shell>>, query: String, kind
 fn open_settings(app: AppHandle) {
     later(&app, |app| {
         let _ = show_settings(app);
+    });
+}
+
+#[tauri::command]
+fn open_activity(app: AppHandle) {
+    later(&app, |app| {
+        let _ = show_activity(app);
     });
 }
 
@@ -650,7 +740,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             ask, estimate, setup_info, pick_folders, apply_setup_folders, finish_setup, open_path, open_code, reveal, hide_panel, panel_height,
             panel_area, settings_info, set_open_at_login, set_center_panel, set_processor_only, debug_query, debug_report, window_info,
-            app_state, open_window, open_settings, choose_folders, index_now, quit_app, close_window, pause_indexing,
+            app_state, open_window, open_settings, open_activity, choose_folders, index_now, quit_app, close_window, pause_indexing,
             remove_folder, set_skipped, set_skip_types, set_index_hours, code_setup_info, set_code_folders, choose_code_folders,
             remove_code_folder, turn_off_code, set_code_editor, window_resized, copy_file, drag_out, set_hotkey, hold_hotkey,
             set_tray_click, check_for_updates, offer_update, set_update_checks, open_licenses
@@ -732,6 +822,9 @@ fn setup(app: &mut tauri::App, options: Options) -> Result<(), Box<dyn std::erro
         shortcut: hotkey::method(),
         wayland: wayland::active(),
         panel_label: Mutex::new(PANEL),
+        tray_rect: Mutex::new(None),
+        panel_placement: Mutex::new(None),
+        panel_height_logical: Mutex::new(FIELD_HEIGHT),
         search,
         index,
         model,
@@ -883,12 +976,26 @@ fn watch_folders(app: &AppHandle) {
     let index = shell.options.index_folder();
     *shell.watcher.lock().unwrap() = (!folders.is_empty()).then(|| {
         let app = app.clone();
-        FolderWatcher::start(&folders, skipped, index.clone(), Duration::from_secs(2), Duration::MAX, move || run_index(&app))
+        // The documents watcher never expands git markers (only the code watcher's may affect what the crawl reads).
+        FolderWatcher::start(&folders, skipped, index.clone(), Duration::from_secs(2), Duration::MAX, false,
+                             move |paths: Vec<PathBuf>, full: bool| {
+                                 if full || paths.is_empty() {
+                                     run_index(&app);
+                                 } else {
+                                     run_index_with_paths(&app, &paths);
+                                 }
+                             })
     });
     *shell.code_watcher.lock().unwrap() = (!code_folders.is_empty()).then(|| {
         let app = app.clone();
-        FolderWatcher::start(&code_folders, code_skipped, index, Duration::from_secs(60), Duration::from_secs(600),
-                             move || sync_code(&app))
+        FolderWatcher::start(&code_folders, code_skipped, index, Duration::from_secs(60), Duration::from_secs(600), true,
+                             move |paths: Vec<PathBuf>, full: bool| {
+                                 if full || paths.is_empty() {
+                                     sync_code(&app);
+                                 } else {
+                                     sync_code_with_paths(&app, &paths);
+                                 }
+                             })
     });
     if !folders.is_empty() || !code_folders.is_empty() || shell.prune.load(Ordering::SeqCst) {
         run_index(app);
@@ -925,6 +1032,30 @@ fn sync_code(app: &AppHandle) {
         return;
     }
     if let Err(error) = shell.index.sync_code(&shell.index_launch()) {
+        set_status(app, &format!("Indexing couldn't start: {error}"));
+    }
+}
+
+/// The documents watcher saw these paths change (watcher.rs): a scoped sync of them. The helper sends the bare
+/// full `sync` itself when it isn't running (its new process syncs in full), so nothing more is decided here.
+fn run_index_with_paths(app: &AppHandle, paths: &[PathBuf]) {
+    let shell = app.state::<Arc<Shell>>();
+    if !may_index(&shell) {
+        return;
+    }
+    if let Err(error) = shell.index.run_with_paths(&shell.index_launch(), Some(paths)) {
+        set_status(app, &format!("Indexing couldn't start: {error}"));
+    }
+}
+
+/// The code watcher saw these paths change: a scoped `sync code` of them (the helper falls back to a full start
+/// when it isn't running, as `run_index_with_paths`).
+fn sync_code_with_paths(app: &AppHandle, paths: &[PathBuf]) {
+    let shell = app.state::<Arc<Shell>>();
+    if !may_index(&shell) {
+        return;
+    }
+    if let Err(error) = shell.index.sync_code_with_paths(&shell.index_launch(), Some(paths)) {
         set_status(app, &format!("Indexing couldn't start: {error}"));
     }
 }
@@ -1030,6 +1161,16 @@ fn remake_panel(app: &AppHandle) {
 }
 
 fn show_panel(app: &AppHandle) {
+    show_panel_at(app, None);
+}
+
+/// Shows the panel, anchored to the tray icon when its rect is known: an explicit `tray_rect` (a tray click)
+/// is cached and used; without one, the cached rect is reused only while it still falls on some screen
+/// (`monitor_from_point` failing discards it); with neither, the old cursor-screen centering below stands.
+/// Anchored, the panel's physical frame comes from `panel_layout::frame`, its size is set to the stored
+/// height before it is positioned there, and the placement is kept for `panel_height`. The page gets the
+/// tray centre's place inside the panel and the system's reduce-motion answer, asked fresh here.
+fn show_panel_at(app: &AppHandle, tray_rect: Option<panel_layout::Rect>) {
     if !app.state::<Arc<Shell>>().is_set_up() {
         later(app, |app| {
             let _ = show_setup(app);
@@ -1037,21 +1178,74 @@ fn show_panel(app: &AppHandle) {
         return;
     }
     let Some(panel) = panel_window(app) else { return };
-    // On the screen with the pointer, centered, a fifth of the way down: the page puts it there in a window that fills
-    // the screen (GTK keeps the window maximized while it's hidden). Elsewhere on Wayland the desktop places it.
-    if panel.label() == CENTERED_PANEL {
-        let _ = panel.maximize();
-    } else if let Ok(pointer) = app.cursor_position() {
-        if let Ok(Some(screen)) = app.monitor_from_point(pointer.x, pointer.y) {
-            let width = (PANEL_WIDTH * screen.scale_factor()) as i32;
-            let x = screen.position().x + (screen.size().width as i32 - width) / 2;
-            let y = screen.position().y + (screen.size().height as f64 * 0.2) as i32;
-            let _ = panel.set_position(PhysicalPosition::new(x, y));
+    let shell = app.state::<Arc<Shell>>().inner().clone();
+    let center = |rect: panel_layout::Rect| (rect.x as f64 + rect.w as f64 / 2.0, rect.y as f64 + rect.h as f64 / 2.0);
+    let anchor = match tray_rect {
+        Some(rect) => {
+            *shell.tray_rect.lock().unwrap() = Some(rect);
+            Some(rect)
+        }
+        None => {
+            let cached = *shell.tray_rect.lock().unwrap();
+            cached.filter(|rect| {
+                let (cx, cy) = center(*rect);
+                match app.monitor_from_point(cx, cy) {
+                    Ok(Some(_)) => true,
+                    _ => {
+                        *shell.tray_rect.lock().unwrap() = None;
+                        false
+                    }
+                }
+            })
+        }
+    };
+    // Top-center until an anchor says where the tray actually is (the page's own fallbacks are the same).
+    let mut origin = (0.5, 0.0);
+    let mut anchored = false;
+    if let Some(tray) = anchor.filter(|_| panel.label() != CENTERED_PANEL) {
+        let (cx, cy) = center(tray);
+        if let Ok(Some(screen)) = app.monitor_from_point(cx, cy) {
+            let work_area = screen.work_area();
+            let work = panel_layout::Rect {
+                x: work_area.position.x,
+                y: work_area.position.y,
+                w: work_area.size.width as i32,
+                h: work_area.size.height as i32,
+            };
+            let full = panel_layout::Rect {
+                x: screen.position().x,
+                y: screen.position().y,
+                w: screen.size().width as i32,
+                h: screen.size().height as i32,
+            };
+            let scale = screen.scale_factor();
+            let height = *shell.panel_height_logical.lock().unwrap();
+            let (frame, frame_origin) = panel_layout::frame(work, full, tray, scale, height);
+            *shell.panel_placement.lock().unwrap() = Some(PanelPlacement { work, full, tray, scale });
+            let _ = panel.set_size(LogicalSize::new(PANEL_WIDTH, height));
+            let _ = panel.set_position(PhysicalPosition::new(frame.x, frame.y));
+            origin = frame_origin;
+            anchored = true;
+        }
+    }
+    if !anchored {
+        *shell.panel_placement.lock().unwrap() = None;
+        // On the screen with the pointer, centered, a fifth of the way down: the page puts it there in a window that fills
+        // the screen (GTK keeps the window maximized while it's hidden). Elsewhere on Wayland the desktop places it.
+        if panel.label() == CENTERED_PANEL {
+            let _ = panel.maximize();
+        } else if let Ok(pointer) = app.cursor_position() {
+            if let Ok(Some(screen)) = app.monitor_from_point(pointer.x, pointer.y) {
+                let width = (PANEL_WIDTH * screen.scale_factor()) as i32;
+                let x = screen.position().x + (screen.size().width as i32 - width) / 2;
+                let y = screen.position().y + (screen.size().height as f64 * 0.2) as i32;
+                let _ = panel.set_position(PhysicalPosition::new(x, y));
+            }
         }
     }
     let _ = panel.show();
     let _ = panel.set_focus();
-    let _ = panel.emit("panel-shown", ());
+    let _ = panel.emit("panel-shown", json!({"originX": origin.0, "originY": origin.1, "reduceMotion": reduce_motion()}));
     if cfg!(debug_assertions) {
         println!("panel: shown");
     }
@@ -1061,6 +1255,14 @@ fn toggle_panel(app: &AppHandle) {
     match panel_window(app) {
         Some(panel) if panel.is_visible().unwrap_or(false) => hide_panel(app.clone()),
         _ => show_panel(app),
+    }
+}
+
+/// `toggle_panel` where the tray icon's rect is known (a tray click): showing anchors there.
+fn toggle_panel_at(app: &AppHandle, tray_rect: Option<panel_layout::Rect>) {
+    match panel_window(app) {
+        Some(panel) if panel.is_visible().unwrap_or(false) => hide_panel(app.clone()),
+        _ => show_panel_at(app, tray_rect),
     }
 }
 
@@ -1211,6 +1413,23 @@ fn show_settings(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// The Index Activity window: the pipeline stages and recent files (status.rs's snapshot, activity.html).
+fn show_activity(app: &AppHandle) -> tauri::Result<()> {
+    if let Some(window) = app.get_webview_window("activity") {
+        let _ = window.show();
+        let _ = window.set_focus();
+        return Ok(());
+    }
+    WebviewWindowBuilder::new(app, "activity", WebviewUrl::App("activity.html".into()))
+        .title("DigUp Activity")
+        .inner_size(660.0, 620.0)
+        .resizable(false)
+        .maximizable(false)
+        .center()
+        .build()?;
+    Ok(())
+}
+
 /// What the Settings window shows.
 #[tauri::command]
 fn settings_info(app: AppHandle, shell: State<'_, Arc<Shell>>) -> Value {
@@ -1222,7 +1441,7 @@ fn settings_info(app: AppHandle, shell: State<'_, Arc<Shell>>) -> Value {
         "processorOnly": settings.processor_only,
         // Windows' tray reports clicks (Linux's open the menu, a Mac's too).
         "canChooseTrayClick": cfg!(windows),
-        "trayClick": if settings.tray_click == "panel" { "panel" } else { "window" },
+        "trayClick": if settings.tray_click == "window" { "window" } else { "panel" },
         "canCenter": shell.wayland,
         "hotkey": shell.hotkey_text(),
         "shortcut": {"method": shell.shortcut.name(), "command": hotkey::toggle_command()},
@@ -1427,11 +1646,12 @@ fn turn_off_code(app: AppHandle, shell: State<'_, Arc<Shell>>) -> Result<(), Str
     Ok(())
 }
 
-/// Settings → General: what a click on the tray icon does ("window" or "panel").
+/// Settings → General: what a click on the tray icon does ("window" opens the window; anything else is the
+/// panel, stored as "" — the default).
 #[tauri::command]
 fn set_tray_click(shell: State<'_, Arc<Shell>>, click: String) -> Result<(), String> {
     let mut settings = shell.settings.lock().unwrap();
-    settings.tray_click = if click == "panel" { click } else { String::new() };
+    settings.tray_click = if click == "window" { click } else { String::new() };
     settings.save(&shell.settings_path).map_err(|error| format!("can't save the settings: {error}"))
 }
 
@@ -1617,6 +1837,7 @@ fn make_tray(app: &AppHandle, shell: &Arc<Shell>) -> tauri::Result<()> {
     // The shortcut beside Search… only where DigUp grabs it: elsewhere the desktop has it, maybe changed there.
     let accelerator = (shell.shortcut == Method::Grab).then(|| shell.hotkey());
     let search = MenuItem::with_id(app, "search", "Search…", true, accelerator.as_deref())?;
+    let activity = MenuItem::with_id(app, "activity", "Index Activity…", true, None::<&str>)?;
     let open = MenuItem::with_id(app, "open", "Open DigUp", true, None::<&str>)?;
     let folders = MenuItem::with_id(app, "folders", "Choose Folders…", true, None::<&str>)?;
     let index = MenuItem::with_id(app, "index", "Index Now", true, None::<&str>)?;
@@ -1627,7 +1848,7 @@ fn make_tray(app: &AppHandle, shell: &Arc<Shell>) -> tauri::Result<()> {
     let separator = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(
         app,
-        &[&status, &separator, &search, &open, &folders, &index, &pause, &settings, &check,
+        &[&status, &separator, &search, &activity, &open, &folders, &index, &pause, &settings, &check,
           &PredefinedMenuItem::separator(app)?, &quit_item],
     )?;
     // DigUp's logo, in its colors (tray_icon.rs).
@@ -1640,6 +1861,9 @@ fn make_tray(app: &AppHandle, shell: &Arc<Shell>) -> tauri::Result<()> {
         .show_menu_on_left_click(cfg!(target_os = "macos"))
         .on_menu_event(|app, event| match event.id().as_ref() {
             "search" => show_panel(app),
+            "activity" => later(app, |app| {
+                let _ = show_activity(app);
+            }),
             "open" => show_window_or_setup(app),
             "folders" => later(app, |app| {
                 let _ = show_setup(app);
@@ -1661,14 +1885,21 @@ fn make_tray(app: &AppHandle, shell: &Arc<Shell>) -> tauri::Result<()> {
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
-            // Windows (and trays on Linux that report clicks): a click opens DigUp's window, as a click on an app's
-            // tray icon does there, or shows the search panel if the person chose that (Settings → General); the menu
-            // is on the other button.
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+            // Windows (and trays on Linux that report clicks): a left click toggles the search panel, anchored to
+            // the tray icon's rect, unless the person chose the window instead (Settings → General); the menu is
+            // on the other button.
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, rect, .. } = event {
                 if !cfg!(target_os = "macos") {
                     let app = tray.app_handle();
-                    if app.state::<Arc<Shell>>().settings.lock().unwrap().tray_click == "panel" {
-                        toggle_panel(app);
+                    if app.state::<Arc<Shell>>().settings.lock().unwrap().tray_click != "window" {
+                        // tray-icon 0.25's Rect: position PhysicalPosition<f64>, size PhysicalSize<u32>.
+                        let tray_rect = panel_layout::Rect {
+                            x: rect.position.x.round() as i32,
+                            y: rect.position.y.round() as i32,
+                            w: rect.size.width as i32,
+                            h: rect.size.height as i32,
+                        };
+                        toggle_panel_at(app, Some(tray_rect));
                     } else {
                         show_window_or_setup(app);
                     }
@@ -1757,8 +1988,9 @@ fn changed(app: &AppHandle) {
     let look = tray_icon::Look::new(snapshot["progress"].as_f64(), snapshot["paused"] == true)
         .with_update(!snapshot["update"].is_null());
     let mut shown = shell.tray_look.lock().unwrap();
-    if shown.is_some() && *shown != Some(look) && tray_host_present(&shell) {
-        if let Some(tray) = app.tray_by_id("digup") {
+    if let Some(tray) = app.tray_by_id("digup") {
+        let _ = tray.set_tooltip(Some(format!("DigUp — {}", snapshot["line"].as_str().unwrap_or_default())));
+        if shown.is_some() && *shown != Some(look) && tray_host_present(&shell) {
             if tray.set_icon(Some(tray_icon::image(look))).is_ok() {
                 *shown = Some(look);
             }
