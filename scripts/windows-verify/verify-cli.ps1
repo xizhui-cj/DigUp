@@ -449,7 +449,7 @@ foreach ($pair in @(
     if ([string]::IsNullOrWhiteSpace([string]$pair.ref)) {
         Add-Result ([string]$pair.name) $false 'skipped: no ref of this prefix from step 6'
     } else {
-        $rShowJson = Invoke-DigupJson @('show', [string]$pair.ref)
+        $rShowJson = Invoke-DigupJson @('show', [string]$pair.ref, '--json')
         $showRows = @(As-Array $rShowJson.Data)
         $okShow = ($rShowJson.ExitCode -eq 0 -and $showRows.Count -ge 1 -and ([string]$showRows[0].segment_ref -eq [string]$pair.ref) -and (Test-HitPath $showRows ([string]$pair.path)) -and ($rShowJson.Raw -match [regex]::Escape($sharedToken)))
         Add-Result ([string]$pair.name) $okShow ("ref=" + [string]$pair.ref + " rows=" + $showRows.Count + " " + (First-Line $rShowJson.Stderr))
