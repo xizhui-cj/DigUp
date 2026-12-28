@@ -58,6 +58,21 @@ struct PanelPlacement {
     scale: f64,
 }
 
+/// Final landing clamp (second line of defence after `panel_layout::frame`'s own): whatever the frame came
+/// back with, the window rect actually landed must lie wholly inside the work area's safe frame, so on a
+/// bottom taskbar the panel's bottom never passes `work.bottom() - safe` (10 logical px) and the panel can
+/// only grow upward into the work area, never sink past it.
+fn inside_work(frame: panel_layout::Rect, work: panel_layout::Rect, scale: f64) -> panel_layout::Rect {
+    let safe = (10.0 * scale).round() as i32;
+    let clamped = |value: i32, min: i32, max: i32| if max < min { min } else { value.clamp(min, max) };
+    panel_layout::Rect {
+        x: clamped(frame.x, work.x + safe, work.right() - safe - frame.w),
+        y: clamped(frame.y, work.y + safe, work.bottom() - safe - frame.h),
+        w: frame.w,
+        h: frame.h,
+    }
+}
+
 /// What the commands and events share.
 struct Shell {
     options: Options,
@@ -544,7 +559,10 @@ fn panel_height(app: AppHandle, shell: State<'_, Arc<Shell>>, height: f64) {
     if placement.is_some() && !centered && visible && !reduce_motion() {
         let placement = placement.unwrap();
         let app = app.clone();
-        let generation = shell.panel_height_generation.fetch_add(1, Ordering::SeqCst);
+        // fetch_add returns the previous value, so this thread's generation is the returned value + 1 (the
+        // counter's new value): comparing against the bare return would make every thread stale on its
+        // first step and no animation would ever run.
+        let generation = shell.panel_height_generation.fetch_add(1, Ordering::SeqCst) + 1;
         let shell = shell.inner().clone();
         std::thread::spawn(move || {
             let started = Instant::now();
@@ -557,6 +575,7 @@ fn panel_height(app: AppHandle, shell: State<'_, Arc<Shell>>, height: f64) {
                 let current = old + (target - old) * eased;
                 if let Some(panel) = panel_window(&app) {
                     let (frame, _) = panel_layout::frame(placement.work, placement.full, placement.tray, placement.scale, current);
+                    let frame = inside_work(frame, placement.work, placement.scale);
                     let _ = panel.set_position(PhysicalPosition::new(frame.x, frame.y));
                     let _ = panel.set_size(PhysicalSize::new(frame.w.max(0) as u32, frame.h.max(0) as u32));
                 }
@@ -571,6 +590,7 @@ fn panel_height(app: AppHandle, shell: State<'_, Arc<Shell>>, height: f64) {
     let mut size = LogicalSize::new(PANEL_WIDTH, target);
     if let Some(placement) = placement {
         let (frame, _) = panel_layout::frame(placement.work, placement.full, placement.tray, placement.scale, target);
+        let frame = inside_work(frame, placement.work, placement.scale);
         let _ = panel.set_position(PhysicalPosition::new(frame.x, frame.y));
         // The frame is capped to the work area in physical pixels; size from it so a small or scaled screen
         // can't overflow (the stored target height stays the uncapped logical value).
@@ -796,6 +816,9 @@ fn setup(app: &mut tauri::App, options: Options) -> Result<(), Box<dyn std::erro
         options.code_roots.iter().map(|root| root.display().to_string()).collect()
     };
     let mut search_args = vec!["search-service".to_string()];
+    // The encoder stays loaded for 30 minutes idle (its default is 300s) so the first search after a pause
+    // doesn't pay its cold start again.
+    search_args.extend(["--encoder-idle".to_string(), "1800".to_string()]);
     search_args.extend(options.index.iter().flat_map(|index| ["--index".to_string(), index.display().to_string()]));
     search_args.extend(folder_arguments(&settings, &code_folders));
     search_args.extend(roots);
@@ -1234,6 +1257,7 @@ fn show_panel_at(app: &AppHandle, tray_rect: Option<panel_layout::Rect>) {
             let scale = screen.scale_factor();
             let height = *shell.panel_height_logical.lock().unwrap();
             let (frame, frame_origin) = panel_layout::frame(work, full, tray, scale, height);
+            let frame = inside_work(frame, work, scale);
             *shell.panel_placement.lock().unwrap() = Some(PanelPlacement { work, full, tray, scale });
             // The frame is capped to the work area in physical pixels; size from it so a small or scaled
             // screen can't overflow (the stored height stays the uncapped logical target).
@@ -2273,6 +2297,19 @@ fn reload(app: &AppHandle, now: bool) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn landing_clamp_keeps_the_panel_inside_the_work_area() {
+        use crate::panel_layout::Rect;
+        // A frame that would sink past the work area's bottom (and past its right edge) lands wholly inside
+        // the safe frame instead: on a bottom taskbar, bottom == work.bottom() - safe (10 logical px).
+        let work = Rect { x: 0, y: 0, w: 2560, h: 1528 };
+        let sunk = Rect { x: 1400, y: 1400, w: 1170, h: 720 };
+        let landed = super::inside_work(sunk, work, 1.5);
+        assert_eq!(landed, Rect { x: 1375, y: 793, w: 1170, h: 720 });
+        assert_eq!(landed.bottom(), work.bottom() - 15);
+        assert!(landed.right() <= work.right() - 15);
+    }
+
     #[test]
     fn login_entry_exec_is_replaced() {
         let entry = "[Desktop Entry]\nType=Application\nExec=/home/me/.local/opt/digup/usr/bin/digup-shell --at-login\nName=DigUp\n";
