@@ -16,7 +16,7 @@ struct SearchPanelView: View {
                 footer
             }
         }
-        .frame(width: SearchPanelController.width)
+        .frame(maxWidth: .infinity)
         .frame(maxHeight: .infinity, alignment: .top)
         // Glass alone is too see-through over busy backgrounds.
         .background(Color(nsColor: .windowBackgroundColor).opacity(0.75))
@@ -29,7 +29,8 @@ struct SearchPanelView: View {
             Image(systemName: controller.isCode ? FileKind.code.symbol : "magnifyingglass")
                 .font(.system(size: controller.isCode ? 17 : 20, weight: .semibold))
                 .foregroundStyle(Brand.gradient)
-                .frame(width: 24)
+                .frame(width: 24, height: 24)
+                .searchDestination(controller.transition)
                 .help(controller.isCode ? "Searching your code" : "")
             // With code search on, one example is code's: nothing else in the panel shows "code:".
             SearchField(text: $controller.query, fontSize: 22,

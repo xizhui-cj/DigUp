@@ -55,6 +55,7 @@ let portableTargets: [Target] = [
 let appProducts: [Product] = [.executable(name: "DigUpApp", targets: ["DigUpApp"])]
 let appDependencies: [Package.Dependency] = [
     // In-app updates (the app only). build.sh embeds the framework in Contents/Frameworks and signs it.
+    .package(url: "https://github.com/Aeastr/Portal.git", exact: "7.2.0"),
     .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.0"),
 ]
 let appTargets: [Target] = [
@@ -62,7 +63,7 @@ let appTargets: [Target] = [
     // "DigUp": on a case-insensitive disk it would collide with the `digup` CLI binary.)
     .executableTarget(
         name: "DigUpApp",
-        dependencies: ["DigUpKit", .product(name: "Sparkle", package: "Sparkle")],
+        dependencies: ["DigUpKit", .product(name: "Portal", package: "Portal"), .product(name: "Sparkle", package: "Sparkle")],
         swiftSettings: [.defaultIsolation(MainActor.self)],
         linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
     ),

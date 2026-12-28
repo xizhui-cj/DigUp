@@ -27,9 +27,9 @@ final class SearchPanelController {
     static let expandedHeight: CGFloat = 480
     static let rowsPerGroup = 6
     static let typingPause: Duration = .milliseconds(120)
-    /// It fades in and out, like Spotlight's panel.
-    static let fadeIn: TimeInterval = 0.15
-    static let fadeOut: TimeInterval = 0.12
+    var transition: MenuTransition { app.statusMenu.transition }
+    static let fadeIn: TimeInterval = 0.23
+    static let fadeOut: TimeInterval = 0.18
     /// The selectable row that folds and unfolds the weaker matches.
     static let weakerToggle = "\u{0}weaker"
 
@@ -102,6 +102,7 @@ final class SearchPanelController {
         shownAt = started
         engine.prewarm()
         let window = self.window ?? makeWindow()
+        resizeTask?.cancel()
         placeWindow(window)
         if AppController.offscreen { return }
         // With a window open the app is regular (it has the Dock icon), and a regular app's windows don't join another
@@ -119,6 +120,8 @@ final class SearchPanelController {
         window.canHide = true
         if !window.isVisible { window.alphaValue = 0 }
         window.makeKeyAndOrderFront(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        transition.reveal(true, duration: Self.fadeIn)
         NSAnimationContext.runAnimationGroup { context in
             context.duration = Self.fadeIn
             window.animator().alphaValue = 1
@@ -151,6 +154,7 @@ final class SearchPanelController {
         Previews.shared.clear()
         guard let window, window.isVisible, !fading else { return }
         fading = true
+        transition.reveal(false, duration: Self.fadeOut)
         window.ignoresMouseEvents = true
         NSAnimationContext.runAnimationGroup { context in
             context.duration = Self.fadeOut
@@ -475,27 +479,35 @@ final class SearchPanelController {
         query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Self.fieldHeight : Self.expandedHeight
     }
 
-    /// Centered on the screen with the pointer, a little above the middle, like Spotlight.
     private func placeWindow(_ window: NSWindow) {
-        let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
+        let anchor = app.statusMenu.searchAnchor
+        let pointer = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.main
         let area = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let top = area.maxY - area.height * 0.16
-        let height = desiredHeight
-        window.setFrame(NSRect(x: area.midX - Self.width / 2, y: top - height, width: Self.width, height: height),
-                        display: true)
+        let frame = MenuPanelLayout.frame(in: area, anchor: anchor, height: desiredHeight)
+        window.setFrame(frame, display: true)
     }
 
-    /// Grows or shrinks downward, keeping the search field where it is.
+    @ObservationIgnored private var resizeTask: Task<Void, Never>?
+
+    /// Interpolate only the lower edge. Use the current height on reversals.
     private func resizeWindow() {
-        guard let window else { return }
-        let height = desiredHeight
-        guard abs(window.frame.height - height) > 0.5 else { return }
-        // Not in the middle of a SwiftUI update: resizing from inside one sizes the view wrong.
-        DispatchQueue.main.async {
-            var frame = window.frame
-            frame.origin.y += frame.height - height
-            frame.size.height = height
-            window.setFrame(frame, display: true)
+        resizeTask?.cancel()
+        resizeTask = Task { @MainActor [weak self] in
+            guard let self, let window else { return }
+            let initial = window.frame
+            let bottom = (window.screen?.visibleFrame.minY ?? 0) + 10
+            let target = min(desiredHeight, max(Self.fieldHeight, initial.maxY - bottom))
+            guard abs(initial.height - target) > 0.5 else { return }
+            let start = CACurrentMediaTime()
+            let animate = window.isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            while !Task.isCancelled {
+                let t = animate ? min(1, (CACurrentMediaTime() - start) / 0.20) : 1
+                let h = (initial.height + (target - initial.height) * (1 - pow(1 - t, 3))).rounded()
+                window.setFrame(NSRect(x: initial.minX, y: initial.maxY - h, width: initial.width, height: h), display: true)
+                if t >= 1 { return }
+                try? await Task.sleep(for: .milliseconds(8))
+            }
         }
     }
 

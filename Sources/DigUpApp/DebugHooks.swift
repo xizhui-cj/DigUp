@@ -512,6 +512,14 @@ enum DebugHooks {
         }
         waitUntil(finished, deadline: Date().addingTimeInterval(45 * 60)) {
             stamp("model ready and first index done (\(app.model.statusLine))")
+            if UserDefaults.standard.bool(forKey: "debugPortalClicks"),
+               Bundle.main.bundleIdentifier == "com.abdurrahim.DigUp.PortalPreview" {
+                Task { @MainActor in
+                    await app.statusMenu.probeMenuClicks(panel: app.panel)
+                    searchInPanel("violetstone", app, snapshot: snapshotPath("results")) {}
+                }
+                return
+            }
             let text = UserDefaults.standard.string(forKey: "debugQuery") ?? "zebra"
             searchInPanel(text, app, snapshot: snapshotPath("\(onboardingStepCount + 1)-panel")) {
                 stamp("searched \"\(text)\"")
