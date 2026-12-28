@@ -231,8 +231,9 @@ struct Indexing {
 /// full sync, `sync {json}` / `sync code {json}` a scoped one. Paths go out with `/` only: the engine's crawl
 /// spelling joins with `/` and checks `isInside` against `folder + "/"` (FolderSelection.swift:95-97,176-183),
 /// while notify hands us `\`. An empty slice is a full sync here, never `sync []` (which the engine would read as
-/// "sync nothing": Indexer.swift:92). Duplicates are dropped (first spelling wins); the watcher's debounce already
-/// dedupes, this keeps the contract when called with paths from anywhere else.
+/// "sync nothing": Indexer.swift:92). Empty entries are dropped, and if nothing is left the bare sync goes out
+/// (never `sync [""]`); duplicates are dropped (first spelling wins); the watcher's debounce already dedupes, this
+/// keeps the contract when called with paths from anywhere else.
 fn sync_line(paths: Option<&[PathBuf]>, code: bool) -> String {
     match paths {
         Some(paths) if !paths.is_empty() => {
@@ -240,12 +241,16 @@ fn sync_line(paths: Option<&[PathBuf]>, code: bool) -> String {
             let mut strings: Vec<String> = Vec::new();
             for path in paths {
                 let string = path.display().to_string().replace('\\', "/");
-                if seen.insert(string.clone()) {
+                if !string.is_empty() && seen.insert(string.clone()) {
                     strings.push(string);
                 }
             }
-            let encoded = json!(strings).to_string();
-            if code { format!("sync code {encoded}") } else { format!("sync {encoded}") }
+            if strings.is_empty() {
+                if code { "sync code".to_string() } else { "sync".to_string() }
+            } else {
+                let encoded = json!(strings).to_string();
+                if code { format!("sync code {encoded}") } else { format!("sync {encoded}") }
+            }
         }
         _ if code => "sync code".to_string(),
         _ => "sync".to_string(),
@@ -319,6 +324,7 @@ impl IndexService {
             let mut running = self.running.lock().unwrap();
             if let Some(indexing) = running.as_mut() {
                 if matches!(indexing.child.try_wait(), Ok(None)) && indexing.args == launch.args {
+                    indexing.owed = true;
                     let line = sync_line(paths, true);
                     return writeln!(indexing.stdin, "{line}").and_then(|_| indexing.stdin.flush()).map_err(|e| e.to_string());
                 }
@@ -345,6 +351,9 @@ mod tests {
         assert_eq!(sync_line(Some(&[]), false), "sync");
         assert_eq!(sync_line(None, true), "sync code");
         assert_eq!(sync_line(Some(&[]), true), "sync code");
+        // Empty entries are dropped; nothing left is a bare sync, never sync [""].
+        assert_eq!(sync_line(Some(&[PathBuf::from("")]), false), "sync");
+        assert_eq!(sync_line(Some(&[PathBuf::from("")]), true), "sync code");
     }
 
     #[test]
@@ -367,6 +376,32 @@ mod tests {
             sync_line(Some(&duplicated), false),
             r#"sync ["C:/Users/me/Documents/notes.md","C:/Users/me/code/app/src/main.rs"]"#
         );
+        // An empty entry among real paths is dropped, the rest still go scoped.
+        let with_empty = vec![PathBuf::from(""), paths[0].clone()];
+        assert_eq!(sync_line(Some(&with_empty), true), r#"sync code ["C:/Users/me/Documents/notes.md"]"#);
+    }
+
+    #[test]
+    fn sync_code_with_paths_marks_owed_on_running_helper() {
+        use super::{IndexService, Indexing, Launch};
+        // A stand-in child that stays alive long enough to be asked, then is killed here.
+        #[cfg(windows)]
+        let launch = Launch { program: PathBuf::from("ping"), args: vec!["-n".into(), "31".into(), "127.0.0.1".into()],
+                              env: Vec::new(), log: None, background: false };
+        #[cfg(not(windows))]
+        let launch = Launch { program: PathBuf::from("sleep"), args: vec!["30".into()], env: Vec::new(), log: None,
+                              background: false };
+        let service = IndexService::new(|_| {});
+        let (child, stdin, _stdout) = launch.spawn().expect("stand-in child starts");
+        *service.running.lock().unwrap() = Some(Indexing { child, stdin, args: launch.args.clone(), number: 0, owed: false });
+        service.sync_code_with_paths(&launch, None).expect("sync code to the running helper");
+        let owed = service.running.lock().unwrap().as_ref().is_some_and(|indexing| indexing.owed);
+        if let Some(super::Indexing { mut child, stdin, .. }) = service.running.lock().unwrap().take() {
+            drop(stdin);
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert!(owed, "sync_code_with_paths sets owed like run_with_paths");
     }
 }
 
