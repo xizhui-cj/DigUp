@@ -51,10 +51,13 @@ function normalizeStages(stages) {
   return rows;
 }
 
-/// Everything the page shows, from one snapshot alone — pure, so it can be checked without a window.
+/// Everything the page shows, from one snapshot alone — pure, so it can be checked without a window. codeMissing
+/// is true while the snapshot carries no code counts at all (code absent or an empty object): the four counts then
+/// read as the main library only and the page says so, instead of quietly showing 0 for the code library.
 function viewModel(state) {
   const s = state && typeof state === "object" ? state : {};
   const code = s.code && typeof s.code === "object" ? s.code : null;
+  const codeMissing = !code || !["pending", "searchable", "failed"].some((key) => key in code);
   const partial = count(s.unfinished);
   const waits = [];
   if (s.paused) waits.push("Paused by you");
@@ -75,7 +78,7 @@ function viewModel(state) {
       completed: Math.max(0, count(s.searchable) - partial) + (code ? count(code.searchable) : 0),
       failed: count(s.failed) + (code ? count(code.failed) : 0),
     },
-    codeMissing: !code,
+    codeMissing,
     stages: normalizeStages(pipeline.stages),
     recent: recent.map((entry) => {
       const e = entry && typeof entry === "object" ? entry : {};

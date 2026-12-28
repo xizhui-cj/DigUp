@@ -25,6 +25,8 @@ let removing = null;         // the folder whose removal is being confirmed
 let codeSummaries = null;    // what's indexed under each code folder
 let removingCode = null;     // the code folder whose removal is being confirmed
 const omissionsExpanded = new Set();   // "folder|reason" groups showing every type, not just the first five
+const whyExpanded = new Set();         // "main|folder" / "code|folder" rows whose why panel is open; a re-render
+                                       // (Show all types, a summaries refresh) keeps the panel as the person left it
 
 // MARK: Tabs
 
@@ -329,9 +331,13 @@ function folderRow(folder, summary, code = false) {
         const why = element("button", "why", "why");
         why.title = "Why some files aren't searchable";
         const list = omissions ? omissionList(omissions, folder, code) : element("div", "reasons");
-        list.hidden = true;
+        const whyKey = `${code ? "code" : "main"}|${folder}`;
+        list.hidden = !whyExpanded.has(whyKey);
         if (!omissions) for (const reason of reasons) list.append(element("div", null, reason));
-        why.onclick = () => { list.hidden = !list.hidden; };
+        why.onclick = () => {
+          list.hidden = !list.hidden;
+          if (list.hidden) whyExpanded.delete(whyKey); else whyExpanded.add(whyKey);
+        };
         line.append(" ", why);
         text.append(list);
       }
