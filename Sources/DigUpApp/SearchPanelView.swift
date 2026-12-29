@@ -25,10 +25,8 @@ struct SearchPanelView: View {
             }
         }
         // Glass alone is too see-through over busy backgrounds.
-        .background(Color(nsColor: .windowBackgroundColor).opacity(0.75))
+        .background(Color(nsColor: .windowBackgroundColor).opacity(0.88))
         .clipShape(RoundedRectangle(cornerRadius: MenuTransition.radius, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: MenuTransition.radius, style: .continuous)
-            .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
     }
 
     private var header: some View {
@@ -59,12 +57,7 @@ struct SearchPanelView: View {
                     .help(controller.model.statusLine)
             }
         }
-        .padding(.horizontal, 14)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Brand.fieldFill))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-            .strokeBorder(Brand.fieldBorder, lineWidth: 0.5))
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
+        .padding(.horizontal, 18)
         .frame(height: SearchPanelController.fieldHeight)
     }
 
