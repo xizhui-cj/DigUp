@@ -17,6 +17,13 @@ enum Brand {
     /// hairline edge — the dark menu look, adaptive so the field's text stays readable in either appearance.
     static let fieldFill = Color.primary.opacity(0.09)
     static let fieldBorder = Color.primary.opacity(0.14)
+    /// The main window's paper: warm ivory in light mode, warm ink-brown in dark, so the window reads as a sheet
+    /// rather than the system gray. Also the text color on ink-filled (selected) controls.
+    static let paper = Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(red: 0.169, green: 0.153, blue: 0.122, alpha: 1)   // #2B2720, warm ink
+            : NSColor(red: 0.976, green: 0.961, blue: 0.918, alpha: 1)   // #F9F5EA, warm ivory
+    }))
     /// Tiles with a white symbol on them, like the icon's.
     static let tile = LinearGradient(colors: [leaf, moss], startPoint: .top, endPoint: .bottom)
     /// The soft glow behind onboarding's steps.

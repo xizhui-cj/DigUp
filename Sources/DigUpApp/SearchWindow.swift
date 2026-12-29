@@ -359,6 +359,7 @@ struct SearchWindowView: View {
             Divider()
             statusBar
         }
+        .background(Brand.paper)
         .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: 820, minHeight: 520)
     }
@@ -388,16 +389,16 @@ struct SearchWindowView: View {
                 .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Brand.fieldFill))
                 .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(Brand.fieldBorder, lineWidth: 0.5))
-                // Where typing goes, as a Mac text field shows it: a ring in the accent color while it has the cursor.
+                // Where typing goes: the ink edge deepens while the field has the cursor.
                 .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color.accentColor.opacity(fieldFocused ? 0.6 : 0), lineWidth: 2))
+                    .strokeBorder(Color.primary.opacity(fieldFocused ? 0.55 : 0), lineWidth: 1))
                 .animation(.easeOut(duration: 0.15), value: fieldFocused)
                 Button {
                     search.showsPreview.toggle()
                 } label: {
                     Image(systemName: "sidebar.right")
                         .font(.system(size: 15))
-                        .foregroundStyle(search.showsPreview ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
+                        .foregroundStyle(search.showsPreview ? AnyShapeStyle(Color.primary) : AnyShapeStyle(.secondary))
                 }
                 .buttonStyle(.plain)
                 .help(search.showsPreview ? "Hide Preview" : "Show Preview")
@@ -505,7 +506,7 @@ private struct KindFilters: View {
     var showsCode = false
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
             chip(title: "All", symbol: nil, count: nil, selected: search.filter == nil && !search.isCode) {
                 search.filter = nil
             }
@@ -537,11 +538,11 @@ private struct KindFilters: View {
                 }
             }
             .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(Capsule().fill(selected ? AnyShapeStyle(Color.accentColor)
-                                                : AnyShapeStyle(Color.primary.opacity(0.06))))
+            .foregroundStyle(selected ? AnyShapeStyle(Brand.paper) : AnyShapeStyle(.primary))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 5)
+            .background(Capsule().fill(selected ? AnyShapeStyle(Color.primary) : AnyShapeStyle(Color.clear)))
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.15), lineWidth: 0.5))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -834,9 +835,8 @@ private struct EmptyState: View {
     }
 }
 
-/// Nothing typed yet: the app's mark (not a magnifier, which reads as a second search field), a pointer to the field
-/// above, examples to click (each with the kind it finds), what's in the index, and the shortcut. A click anywhere else
-/// puts the cursor in the field.
+/// Nothing typed yet: a quiet masthead, a pointer to the field above, examples to click (each with the kind it
+/// finds), what's in the index, and the shortcut. A click anywhere else puts the cursor in the field.
 private struct SearchHome: View {
     let search: SearchModel
     let model: AppModel
@@ -850,30 +850,49 @@ private struct SearchHome: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            BrandMark()
-            Text("Describe it. Dig it up.")
-                .font(.system(size: 24, weight: .bold))
-                .padding(.top, 18)
+            Text("DIGUP")
+                .font(.system(size: 11, weight: .semibold))
+                .tracking(2.4)
+                .foregroundStyle(.secondary)
+            Rectangle()
+                .fill(Color.primary.opacity(0.2))
+                .frame(width: 40, height: 1)
+                .padding(.top, 12)
+            (Text("Describe it. ")
+                .font(.system(size: 36, weight: .semibold, design: .serif))
+             + Text("Dig it up.")
+                .font(.system(size: 36, weight: .semibold, design: .serif))
+                .italic())
+                .padding(.top, 20)
             Text("Type what you remember in the search field above: what's in it, what it looks or sounds like, or "
                  + "words from it.")
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+                .lineSpacing(2)
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: 440)
-                .padding(.top, 6)
-            Text("TRY")
-                .font(.system(size: 10, weight: .semibold))
-                .tracking(0.8)
-                .foregroundStyle(.tertiary)
-                .padding(.top, 26)
+                .frame(maxWidth: 460)
+                .padding(.top, 12)
+            HStack(spacing: 12) {
+                Rectangle().fill(Color.primary.opacity(0.15)).frame(width: 28, height: 1)
+                Text("TRY")
+                    .font(.system(size: 10, weight: .semibold))
+                    .tracking(1.6)
+                    .foregroundStyle(.tertiary)
+                Rectangle().fill(Color.primary.opacity(0.15)).frame(width: 28, height: 1)
+            }
+            .padding(.top, 36)
             FlowRow(spacing: 8) {
                 ForEach(examples, id: \.text) { example in
                     ExampleChip(text: example.text, kind: example.kind) { search.query = example.text }
                 }
             }
             .frame(maxWidth: 560)
-            .padding(.top, 8)
+            .padding(.top, 16)
+            Rectangle()
+                .fill(Color.primary.opacity(0.1))
+                .frame(width: 480, height: 1)
+                .padding(.top, 40)
             VStack(spacing: 8) {
                 if !kinds.isEmpty {
                     HStack(spacing: 8) {
@@ -892,7 +911,7 @@ private struct SearchHome: View {
             }
             .font(.system(size: 11))
             .foregroundStyle(.tertiary)
-            .padding(.top, 30)
+            .padding(.top, 16)
         }
         .padding(.bottom, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -946,13 +965,15 @@ private struct ExampleChip: View {
             HStack(spacing: 6) {
                 Image(systemName: kind.symbol)
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Brand.leaf)
+                    .foregroundStyle(.secondary)
                 Text(text)
+                    .font(.system(size: 14, design: .serif))
+                    .italic()
             }
-            .font(.system(size: 12.5))
-            .padding(.horizontal, 11)
-            .padding(.vertical, 6)
-            .background(Capsule().fill(Brand.leaf.opacity(hovering ? 0.2 : 0.1)))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(Capsule().fill(Color.primary.opacity(hovering ? 0.07 : 0)))
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(hovering ? 0.28 : 0.15), lineWidth: 0.5))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
