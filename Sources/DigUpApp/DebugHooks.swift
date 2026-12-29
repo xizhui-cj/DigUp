@@ -52,6 +52,8 @@ import SwiftUI
 ///                             checkbox) or click:NAME/SUB (a subfolder's), add:PATH and skip:PATH (as picked in the
 ///                             open panel), unskip:PATH, types:heic,txt. NAME is the end of a listed folder's path.
 ///     -debugAdd YES           after the snapshot, press Add Folders' Add (or the code sheet's) and log what it applied
+///     -debugMinimumWindow YES  snapshot the offscreen search window at its minimum size
+///     -debugFilter Images     select a search category by title
 ///     -debugFocus YES         with -debugWindow search: the field has the cursor (its ring shows) in the snapshot
 ///     -debugUpdateCheck YES   check for updates in the background a second after launch, as the daily check does
 ///     -debugUseModelFiles a:b take these files as the model, as Use Files… does, a second after launch
@@ -348,7 +350,8 @@ enum DebugHooks {
                 draw = { try onboarding.snapshot(to: $0) }
                 close = { onboarding.close() }
             default:
-                app.showSearchWindow(query: defaults.string(forKey: "debugQuery") ?? "")
+                let filter = ResultGroupKind.allCases.first { $0.title == defaults.string(forKey: "debugFilter") }
+                app.showSearchWindow(query: defaults.string(forKey: "debugQuery") ?? "", kind: filter)
                 let search = app.searchWindow.search
                 // The field with the cursor, as on screen (an offscreen window doesn't take it by itself).
                 if defaults.bool(forKey: "debugFocus") { DispatchQueue.main.async { search.focusField() } }

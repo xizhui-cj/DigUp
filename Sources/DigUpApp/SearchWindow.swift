@@ -48,6 +48,9 @@ final class SearchWindowController: NSObject, NSWindowDelegate {
         window.titleVisibility = .hidden
         window.title = "DigUp"
         window.minSize = NSSize(width: 820, height: 520)
+        if AppController.offscreen, UserDefaults.standard.bool(forKey: "debugMinimumWindow") {
+            window.setFrame(NSRect(origin: window.frame.origin, size: window.minSize), display: false)
+        }
         window.isReleasedWhenClosed = false
         window.delegate = self
         // The frame is remembered in the app's real defaults, so dev runs (their own -defaultsSuite) don't keep it.
@@ -332,6 +335,7 @@ struct SearchWindowView: View {
     @Bindable var search: SearchModel
     let model: AppModel
     let app: AppController
+    @State private var kinds: [FileKind: Int] = [:]
     @State private var fieldFocused = false
 
     var body: some View {
@@ -365,59 +369,71 @@ struct SearchWindowView: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                HStack(spacing: 9) {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                HStack(spacing: 8) {
                     Image(systemName: search.isCode ? FileKind.code.symbol : "magnifyingglass")
-                        .font(.system(size: search.isCode ? 15 : 17, weight: .semibold))
-                        .foregroundStyle(Color.primary)
-                        .frame(width: 22)
-                    SearchField(text: $search.query, fontSize: 18, placeholder: placeholder,
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(fieldFocused ? SearchInk.accent : SearchInk.secondary)
+                        .frame(width: 20)
+                        .accessibilityHidden(true)
+                    SearchField(text: $search.query, fontSize: 16, placeholder: placeholder,
+                                placeholderColor: .labelColor.withAlphaComponent(0.68),
                                 onMake: { search.field = $0 }, onFocus: { fieldFocused = $0 })
                     if !search.query.isEmpty {
                         Button {
                             search.query = ""
+                            search.focusField()
                         } label: {
-                            Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(SearchInk.secondary)
+                                .frame(width: 24, height: 32)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .help("Clear")
+                        .accessibilityLabel("Clear search")
+                        .help("Clear search")
                     }
                 }
                 .padding(.horizontal, 12)
-                .frame(height: 38)
-                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Brand.fieldFill))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Brand.fieldBorder, lineWidth: 0.5))
-                // Where typing goes: the ink edge deepens while the field has the cursor.
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(fieldFocused ? 0.55 : 0), lineWidth: 1))
+                .frame(height: 40)
+                .background(Brand.fieldFill, in: RoundedRectangle(cornerRadius: 8))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(fieldFocused ? SearchInk.accent : SearchInk.rule, lineWidth: 1)
+                }
                 .animation(.easeOut(duration: 0.15), value: fieldFocused)
+                .padding(.trailing, 4)
+
                 Button {
                     search.showsPreview.toggle()
                 } label: {
                     Image(systemName: "sidebar.right")
-                        .font(.system(size: 15))
-                        .foregroundStyle(search.showsPreview ? AnyShapeStyle(Color.primary) : AnyShapeStyle(.secondary))
+                        .foregroundStyle(search.showsPreview ? SearchInk.accent : SearchInk.secondary)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(search.showsPreview ? "Hide preview" : "Show preview")
                 .help(search.showsPreview ? "Hide Preview" : "Show Preview")
                 Button {
                     app.showSettings()
                 } label: {
                     Image(systemName: "gearshape")
-                        .font(.system(size: 15))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(SearchInk.secondary)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Settings")
                 .help("Settings (⌘,)")
             }
-            .padding(.leading, 78)   // beside the window buttons
+            .font(.system(size: 16))
             .frame(height: 52)
             KindFilters(search: search, showsCode: model.hasCode)
         }
-        .padding(.horizontal, 14)
-        .padding(.bottom, 10)
+        .padding(.leading, 92) // Clear the traffic lights and align the tabs with the field.
+        .padding(.trailing, 16)
     }
 
     @ViewBuilder private var content: some View {
@@ -437,7 +453,7 @@ struct SearchWindowView: View {
             .padding(.bottom, 24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if search.query.trimmingCharacters(in: .whitespaces).isEmpty {
-            SearchHome(search: search, model: model, engine: app.engine)
+            SearchHome(search: search, model: model)
         } else if let phase = search.codePhase {
             CodeOffOrHint(phase: phase, search: search) { app.chooseCodeFolders() }
         } else if !search.hasResults {
@@ -455,7 +471,7 @@ struct SearchWindowView: View {
     }
 
     private var statusBar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             if let progress = model.progress {
                 ProgressView(value: progress).progressViewStyle(.circular).controlSize(.mini)
             }
@@ -464,7 +480,25 @@ struct SearchWindowView: View {
                 .buttonStyle(.plain)
                 .lineLimit(1)
                 .help("Folders and indexing")
+            if search.query.isEmpty, model.hasFolders {
+                let names = model.settings.roots.map(\.lastPathComponent)
+                Text("in " + (names.count <= 3 ? names.formatted(.list(type: .and)) : "\(names.count) folders"))
+                    .lineLimit(1).truncationMode(.middle)
+                    .help(names.joined(separator: ", "))
+                if !kinds.isEmpty {
+                    ViewThatFits {
+                        KindCounts(counts: kinds).fixedSize()
+                        Color.clear.frame(width: 0, height: 0)
+                    }
+                }
+            }
             Spacer()
+            if search.query.isEmpty, let hotkey = model.hotkey, model.updateAvailable == nil {
+                HStack(spacing: 8) {
+                    Text("Open from anywhere")
+                    Keycaps(caps: hotkey.caps, size: 11)
+                }.fixedSize()
+            }
             if search.hasResults, !search.query.isEmpty {
                 Text(model.resultsCaveat ?? resultCount).lineLimit(1)
             }
@@ -480,16 +514,21 @@ struct SearchWindowView: View {
             }
         }
         .font(.system(size: 11))
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 14)
-        .frame(height: 28)
+        .foregroundStyle(SearchInk.secondary)
+        .padding(.horizontal, 20)
+        .frame(height: 36)
+        .task(id: search.query.isEmpty ? model.status.files : nil) {
+            guard search.query.isEmpty, model.hasFolders else { return }
+            var counts: [FileKind: Int] = [:]
+            for summary in await app.engine.rootSummaries() { counts.merge(summary.kinds, uniquingKeysWith: +) }
+            if !Task.isCancelled { kinds = counts }
+        }
     }
 
-    /// Examples of what to type: code's with the Code chip on, and one of them with code search on (as the panel's).
     private var placeholder: String {
-        if search.filter == .code { return "Describe the code: “retry a request with backoff”, a name in it…" }
-        return model.hasCode ? "Describe it: “zebra in a video”, “code: retry with backoff”…"
-            : "Describe it: “receipt from the hardware store”, “zebra in a video”…"
+        if search.filter == .code { return "Describe what the code does or enter a name…" }
+        if let filter = search.filter { return "Search \(filter.title.lowercased()) by name or description…" }
+        return "Search by name, description, or words you remember…"
     }
 
     private var resultCount: String {
@@ -499,54 +538,66 @@ struct SearchWindowView: View {
     }
 }
 
-/// All · Screenshots 4 · Images 9 · …: what the query found of each kind; click to see only that kind. With code search
-/// on, Code after them: a search of code alone (as "code:" is).
+/// Keep the category names visible as result counts arrive, even at the minimum window width.
 private struct KindFilters: View {
     @Bindable var search: SearchModel
     var showsCode = false
+    @State private var hovered: String?
 
     var body: some View {
-        HStack(spacing: 8) {
-            chip(title: "All", symbol: nil, count: nil, selected: search.filter == nil && !search.isCode) {
+        ViewThatFits(in: .horizontal) {
+            tabs(spacing: 12)
+            tabs(spacing: 0)
+        }
+    }
+
+    private func tabs(spacing: CGFloat) -> some View {
+        HStack(spacing: spacing) {
+            tab(title: "All", count: nil, selected: search.filter == nil && !search.isCode, shortcut: 1) {
                 search.filter = nil
             }
-            ForEach(ResultGroupKind.files, id: \.self) { kind in
-                chip(title: kind.title, symbol: kind.symbol, count: search.isCode ? nil : search.counts[kind],
-                     selected: search.filter == kind && !search.isCode) {
+            ForEach(Array(ResultGroupKind.files.enumerated()), id: \.element) { index, kind in
+                tab(title: kind.title, count: search.isCode ? nil : search.counts[kind],
+                    selected: search.filter == kind && !search.isCode, shortcut: index + 2) {
                     search.filter = search.filter == kind ? nil : kind
                 }
             }
             if showsCode {
-                Divider().frame(height: 16).padding(.horizontal, 4)
-                chip(title: "Code", symbol: FileKind.code.symbol, count: search.isCode ? search.counts[.code] : nil,
-                     selected: search.isCode, shortcut: 7) {
+                Rectangle().fill(SearchInk.rule).frame(width: 1, height: 16)
+                tab(title: "Code", count: search.isCode ? search.counts[.code] : nil,
+                    selected: search.isCode, shortcut: 7) {
                     search.filter = search.filter == .code ? nil : .code
                 }
             }
         }
     }
 
-    private func chip(title: String, symbol: String?, count: Int?, selected: Bool, shortcut: Int? = nil,
-                      action: @escaping () -> Void) -> some View {
-        let number = shortcut ?? (ResultGroupKind.files.firstIndex { $0.title == title }).map { $0 + 2 } ?? 1
-        return Button(action: action) {
-            HStack(spacing: 5) {
-                if let symbol { Image(systemName: symbol).font(.system(size: 10.5)) }
+    private func tab(title: String, count: Int?, selected: Bool, shortcut: Int,
+                     action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
                 Text(title)
                 if let count, !search.query.isEmpty {
-                    Text("\(count)").monospacedDigit().opacity(0.6)
+                    Text("\(count)").font(.system(size: 11)).monospacedDigit()
                 }
             }
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(selected ? AnyShapeStyle(Brand.paper) : AnyShapeStyle(.primary))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 5)
-            .background(Capsule().fill(selected ? AnyShapeStyle(Color.primary) : AnyShapeStyle(Color.clear)))
-            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.15), lineWidth: 0.5))
-            .contentShape(Capsule())
+            .font(.system(size: 13, weight: selected ? .semibold : .medium))
+            .foregroundStyle(selected ? SearchInk.accent : hovered == title ? Color.primary : SearchInk.secondary)
+            .fixedSize()
+            .padding(.horizontal, 8)
+            .frame(height: 36)
+            .overlay(alignment: .bottom) {
+                if selected || hovered == title {
+                    Rectangle().fill(selected ? SearchInk.accent : SearchInk.rule).frame(height: 2)
+                }
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("\(title) (⌘\(number))")
+        .onHover { inside in
+            if inside { hovered = title } else if hovered == title { hovered = nil }
+        }
+        .help("\(title) (⌘\(shortcut))")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
@@ -634,8 +685,8 @@ private struct GridCell: View {
                 if let place = row.place { PlaceBadge(text: place, onImage: true).padding(6) }
             }
             .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(selected ? Color.accentColor : Color.primary.opacity(0.08), lineWidth: selected ? 3 : 0.5)
-                .padding(selected ? -3 : 0))
+                .strokeBorder(selected ? SearchInk.accent : Color.primary.opacity(0.08), lineWidth: selected ? 2 : 0.5)
+                .padding(selected ? -2 : 0))
             VStack(alignment: .leading, spacing: 1) {
                 Text(row.title)
                     .font(.system(size: 12, weight: .medium))
@@ -723,7 +774,7 @@ private struct CodeResultRow: View {
         .padding(.vertical, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .fill(selected ? Color.accentColor.opacity(0.22) : Color.clear))
+            .fill(selected ? SearchInk.accent.opacity(0.22) : Color.clear))
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Code, \(row.name), \(row.reason)")
@@ -835,106 +886,6 @@ private struct EmptyState: View {
     }
 }
 
-/// Nothing typed yet: a quiet masthead, a pointer to the field above, examples to click (each with the kind it
-/// finds), what's in the index, and the shortcut. A click anywhere else puts the cursor in the field.
-private struct SearchHome: View {
-    let search: SearchModel
-    let model: AppModel
-    let engine: Engine
-    @State private var kinds: [FileKind: Int] = [:]
-
-    private static let examples: [(text: String, kind: ResultGroupKind)] = [
-        ("a screenshot of an error message", .screenshots), ("receipt", .documents), ("whiteboard notes", .images),
-        ("someone laughing", .audio), ("a dog on the beach", .video), ("slides about the budget", .documents),
-    ]
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Text("DIGUP")
-                .font(.system(size: 11, weight: .semibold))
-                .tracking(2.4)
-                .foregroundStyle(.secondary)
-            Rectangle()
-                .fill(Color.primary.opacity(0.2))
-                .frame(width: 40, height: 1)
-                .padding(.top, 12)
-            (Text("Describe it. ")
-                .font(.system(size: 36, weight: .semibold, design: .serif))
-             + Text("Dig it up.")
-                .font(.system(size: 36, weight: .semibold, design: .serif))
-                .italic())
-                .padding(.top, 20)
-            Text("Type what you remember in the search field above: what's in it, what it looks or sounds like, or "
-                 + "words from it.")
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .lineSpacing(2)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: 460)
-                .padding(.top, 12)
-            HStack(spacing: 12) {
-                Rectangle().fill(Color.primary.opacity(0.15)).frame(width: 28, height: 1)
-                Text("TRY")
-                    .font(.system(size: 10, weight: .semibold))
-                    .tracking(1.6)
-                    .foregroundStyle(.tertiary)
-                Rectangle().fill(Color.primary.opacity(0.15)).frame(width: 28, height: 1)
-            }
-            .padding(.top, 36)
-            FlowRow(spacing: 8) {
-                ForEach(examples, id: \.text) { example in
-                    ExampleChip(text: example.text, kind: example.kind) { search.query = example.text }
-                }
-            }
-            .frame(maxWidth: 560)
-            .padding(.top, 16)
-            Rectangle()
-                .fill(Color.primary.opacity(0.1))
-                .frame(width: 480, height: 1)
-                .padding(.top, 40)
-            VStack(spacing: 8) {
-                if !kinds.isEmpty {
-                    HStack(spacing: 8) {
-                        KindCounts(counts: kinds)
-                        Text("in \(folders)")
-                    }
-                } else if model.status.searchable > 0 {
-                    Text("\(model.status.searchable.formatted()) files to search in \(folders)")
-                }
-                if let hotkey = model.hotkey {
-                    HStack(spacing: 6) {
-                        Keycaps(caps: hotkey.caps, size: 10)
-                        Text("opens DigUp from any app")
-                    }
-                }
-            }
-            .font(.system(size: 11))
-            .foregroundStyle(.tertiary)
-            .padding(.top, 16)
-        }
-        .padding(.bottom, 24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .contentShape(Rectangle())
-        .onTapGesture { search.focusField() }
-        .task(id: model.status.files) {
-            var counts: [FileKind: Int] = [:]
-            for summary in await engine.rootSummaries() { counts.merge(summary.kinds, uniquingKeysWith: +) }
-            kinds = counts
-        }
-    }
-
-    /// With code search on, one of code's too.
-    private var examples: [(text: String, kind: ResultGroupKind)] {
-        Self.examples + (model.hasCode ? [("code: where the settings are saved", .code)] : [])
-    }
-
-    private var folders: String {
-        let names = model.settings.roots.map(\.lastPathComponent)
-        return names.count <= 3 ? names.formatted(.list(type: .and)) : "\(names.count) folders"
-    }
-}
-
 /// The app's icon with its own glow (the find in the D) spread soft around it: the window's empty states.
 private struct BrandMark: View {
     var body: some View {
@@ -950,79 +901,5 @@ private struct BrandMark: View {
                     .allowsHitTesting(false)
             }
             .accessibilityHidden(true)
-    }
-}
-
-/// An example query: the kind it finds, the words; a click searches for it.
-private struct ExampleChip: View {
-    let text: String
-    let kind: ResultGroupKind
-    let action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: kind.symbol)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                Text(text)
-                    .font(.system(size: 14, design: .serif))
-                    .italic()
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(Capsule().fill(Color.primary.opacity(hovering ? 0.07 : 0)))
-            .overlay(Capsule().strokeBorder(Color.primary.opacity(hovering ? 0.28 : 0.15), lineWidth: 0.5))
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .help("Search for “\(text)”")
-        .onHover { inside in
-            hovering = inside
-            if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() }
-        }
-        .onDisappear { if hovering { NSCursor.pop() } }
-    }
-}
-
-/// Lays children out in rows, wrapping like text.
-struct FlowRow: Layout {
-    var spacing: CGFloat = 8
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let rows = arrange(width: proposal.width ?? .infinity, subviews)
-        let height = rows.map(\.height).reduce(0, +) + spacing * CGFloat(max(0, rows.count - 1))
-        return CGSize(width: proposal.width ?? rows.map(\.width).max() ?? 0, height: height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var y = bounds.minY
-        for row in arrange(width: bounds.width, subviews) {
-            var x = bounds.minX + (bounds.width - row.width) / 2
-            for index in row.items {
-                let size = subviews[index].sizeThatFits(.unspecified)
-                subviews[index].place(at: CGPoint(x: x, y: y), proposal: .unspecified)
-                x += size.width + spacing
-            }
-            y += row.height + spacing
-        }
-    }
-
-    private func arrange(width: CGFloat, _ subviews: Subviews) -> [(items: [Int], width: CGFloat, height: CGFloat)] {
-        var rows: [(items: [Int], width: CGFloat, height: CGFloat)] = []
-        var current: (items: [Int], width: CGFloat, height: CGFloat) = ([], 0, 0)
-        for index in subviews.indices {
-            let size = subviews[index].sizeThatFits(.unspecified)
-            let needed = current.items.isEmpty ? size.width : current.width + spacing + size.width
-            if needed > width, !current.items.isEmpty {
-                rows.append(current)
-                current = ([index], size.width, size.height)
-            } else {
-                current = (current.items + [index], needed, max(current.height, size.height))
-            }
-        }
-        if !current.items.isEmpty { rows.append(current) }
-        return rows
     }
 }

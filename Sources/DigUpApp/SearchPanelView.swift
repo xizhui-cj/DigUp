@@ -366,6 +366,7 @@ struct SearchField: NSViewRepresentable {
     @Binding var text: String
     var fontSize: CGFloat = 22
     let placeholder: String
+    var placeholderColor: NSColor? = nil
     var onMake: (NSTextField) -> Void = { _ in }
     /// The field got the cursor (true) or lost it (false).
     var onFocus: (Bool) -> Void = { _ in }
@@ -377,7 +378,7 @@ struct SearchField: NSViewRepresentable {
         field.drawsBackground = false
         field.focusRingType = .none
         field.font = .systemFont(ofSize: fontSize)
-        field.placeholderString = placeholder
+        setPlaceholder(field)
         field.usesSingleLineMode = true
         field.cell?.isScrollable = true
         field.cell?.wraps = false
@@ -395,7 +396,16 @@ struct SearchField: NSViewRepresentable {
         if (field.currentEditor() as? NSTextView)?.hasMarkedText() != true, field.stringValue != text {
             field.stringValue = text
         }
-        if field.placeholderString != placeholder { field.placeholderString = placeholder }
+        if field.placeholderString != placeholder { setPlaceholder(field) }
+    }
+
+    private func setPlaceholder(_ field: NSTextField) {
+        if let placeholderColor {
+            field.placeholderAttributedString = NSAttributedString(
+                string: placeholder, attributes: [.foregroundColor: placeholderColor, .font: NSFont.systemFont(ofSize: fontSize)])
+        } else {
+            field.placeholderString = placeholder
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
