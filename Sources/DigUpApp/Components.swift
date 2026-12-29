@@ -13,6 +13,10 @@ enum Brand {
     static let sprout = Color(red: 0.635, green: 0.780, blue: 0.557)   // #A2C78E, a light tile
     /// Accent icons: the D's amber.
     static let gradient = LinearGradient(colors: [amber, ember], startPoint: .top, endPoint: .bottom)
+    /// The search field's box: a step above its panel/window (charcoal over dark, light gray over light), with a
+    /// hairline edge — the dark menu look, adaptive so the field's text stays readable in either appearance.
+    static let fieldFill = Color.primary.opacity(0.09)
+    static let fieldBorder = Color.primary.opacity(0.14)
     /// Tiles with a white symbol on them, like the icon's.
     static let tile = LinearGradient(colors: [leaf, moss], startPoint: .top, endPoint: .bottom)
     /// The soft glow behind onboarding's steps.

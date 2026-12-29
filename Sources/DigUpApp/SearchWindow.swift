@@ -369,7 +369,7 @@ struct SearchWindowView: View {
                 HStack(spacing: 9) {
                     Image(systemName: search.isCode ? FileKind.code.symbol : "magnifyingglass")
                         .font(.system(size: search.isCode ? 15 : 17, weight: .semibold))
-                        .foregroundStyle(Brand.gradient)
+                        .foregroundStyle(Color.primary)
                         .frame(width: 22)
                     SearchField(text: $search.query, fontSize: 18, placeholder: placeholder,
                                 onMake: { search.field = $0 }, onFocus: { fieldFocused = $0 })
@@ -385,9 +385,11 @@ struct SearchWindowView: View {
                 }
                 .padding(.horizontal, 12)
                 .frame(height: 38)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.06)))
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Brand.fieldFill))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Brand.fieldBorder, lineWidth: 0.5))
                 // Where typing goes, as a Mac text field shows it: a ring in the accent color while it has the cursor.
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(Color.accentColor.opacity(fieldFocused ? 0.6 : 0), lineWidth: 2))
                 .animation(.easeOut(duration: 0.15), value: fieldFocused)
                 Button {
