@@ -13,7 +13,7 @@ enum SearchInk {
 }
 
 /// One small, stable tile keeps the grain still during resizing and hover.
-private struct PaperGrain: View {
+struct PaperGrain: View {
     private static let tile: NSImage = {
         let size = 128
         let pixels = (0..<(size * size)).map { _ in UInt8.random(in: 0...255) }
@@ -32,105 +32,71 @@ private struct PaperGrain: View {
     }
 }
 
+/// The window keeps the same NSTextField while the first keystroke moves it into the toolbar.
 struct SearchHome: View {
     let search: SearchModel
-    let model: AppModel
-    @Environment(\.colorSchemeContrast) private var contrast
+    let showsCode: Bool
+    let compact: Bool
 
     var body: some View {
-        GeometryReader { geometry in
-            let compact = geometry.size.height < 460 || geometry.size.width < 920
-            HStack(alignment: .center, spacing: compact ? 40 : 80) {
-                VStack(alignment: .leading, spacing: compact ? 16 : 24) {
-                    Herbarium()
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text("Describe it.")
-                        Text("Dig it up.").italic().foregroundStyle(SearchInk.accent)
-                    }
-                    .font(.system(size: compact ? 48 : 60, weight: .medium, design: .serif))
-                    .accessibilityElement(children: .combine)
-                    .accessibilityAddTraits(.isHeader)
-                    Text(search.isCode ? "Search by name or describe what the code does."
-                         : "Search by what you saw, heard, or read. No filename needed.")
-                        .font(.system(size: 15))
-                        .lineSpacing(4)
-                        .foregroundStyle(SearchInk.secondary)
-                        .frame(maxWidth: 284, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(width: compact ? 284 : 336, alignment: .leading)
+        VStack(spacing: 0) {
+            FilmStrip(selection: search.filter, showsCode: showsCode) { kind in
+                search.filter = search.filter == kind ? nil : kind
+                search.focusField()
+            }
+            .frame(height: compact ? 152 : 180)
+            .padding(.top, compact ? 88 : 108)
 
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("Try a search")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(SearchInk.secondary)
-                        .padding(.bottom, 12)
-                        .accessibilityAddTraits(.isHeader)
-                    ForEach(examples, id: \.text) { example in
-                        Rectangle().fill(SearchInk.rule).frame(height: 1)
-                        ExampleRow(text: example.text, kind: example.kind, height: compact ? 44 : 52) {
-                            search.query = example.text
-                            search.focusField()
-                        }
-                    }
-                    Rectangle().fill(SearchInk.rule).frame(height: 1)
-                }
-                .frame(maxWidth: 400)
+            HStack(spacing: 10) {
+                Text("Find what you")
+                Text("remember.").italic().foregroundStyle(SearchInk.accent)
             }
-            .padding(.horizontal, compact ? 48 : 64)
-            .frame(width: geometry.size.width, height: geometry.size.height)
-        }
-        .background { if contrast == .standard { PaperGrain() } }
-        .contentShape(Rectangle())
-        .onTapGesture { search.focusField() }
-    }
-
-    private var examples: [(text: String, kind: ResultGroupKind)] {
-        let kinds = search.filter.map { [$0] } ?? (ResultGroupKind.files + (model.hasCode ? [.code] : []))
-        return kinds.flatMap { kind -> [(String, ResultGroupKind)] in
-            let prompts: [String] = switch kind {
-            case .screenshots: ["A screenshot of an error", "A map with directions", "A chat about dinner", "A flight confirmation"]
-            case .images: ["Handwritten notes", "A red bicycle", "Mountains at dusk", "A whiteboard diagram"]
-            case .documents: ["Slides about the budget", "A hardware store receipt", "Meeting notes", "A rental agreement"]
-            case .video: ["A dog on the beach", "A train pulling in", "Waves breaking on rocks", "A birthday party"]
-            case .audio: ["Someone laughing", "Rain on a window", "A piano solo", "An interview"]
-            case .code: ["Where settings are saved", "Retry with backoff", "Parse a date", "Load an image"]
-            }
-            return prompts.prefix(search.filter == nil ? 1 : prompts.count).map {
-                (kind == .code && search.filter == nil ? "code: " + $0.lowercased() : $0, kind)
-            }
+            .font(.custom("Baskerville", size: compact ? 44 : 56))
+            .tracking(-1.8)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+            .padding(.top, compact ? 48 : 91)
+            .padding(.bottom, compact ? 12 : 22)
         }
     }
 }
 
-private struct ExampleRow: View {
-    let text: String
-    let kind: ResultGroupKind
-    let height: CGFloat
-    let action: () -> Void
-    @State private var hovering = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+struct HomeExamples: View {
+    let search: SearchModel
+    let showsCode: Bool
+
+    private var prompts: [String] {
+        switch search.filter {
+        case .screenshots: ["A new folder dialog", "A map with directions", "A flight confirmation"]
+        case .images: ["A flower in bloom", "Handwritten notes", "Mountains at dusk"]
+        case .documents: ["Field notes", "Slides about the budget", "A rental agreement"]
+        case .video: ["Moonlight on water", "A train pulling in", "A dog on the beach"]
+        case .audio: ["Rain on a window", "A piano solo", "Someone laughing"]
+        case .code: ["Code that filters files", "Retry with backoff", "Parse a date"]
+        case nil: [showsCode ? "Code that filters files" : "A flower in bloom", "Moonlight on water", "Rain on a window"]
+        }
+    }
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: kind.symbol).font(.system(size: 13)).frame(width: 20)
-                    .foregroundStyle(SearchInk.accent)
-                Text(text).font(.system(size: 16))
-                Spacer(minLength: 4)
-                Image(systemName: "arrow.up.left").font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(hovering ? SearchInk.accent : SearchInk.secondary)
-                    .offset(x: hovering && !reduceMotion ? -2 : 0, y: hovering && !reduceMotion ? -2 : 0)
+        HStack(spacing: 18) {
+            Text("Try").foregroundStyle(SearchInk.secondary)
+            ForEach(prompts, id: \.self) { prompt in
+                Button {
+                    if search.filter == nil, showsCode, prompt == prompts.first { search.filter = .code }
+                    search.query = prompt
+                    search.focusField()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.up.left").font(.system(size: 10)).foregroundStyle(SearchInk.accent)
+                        Text(prompt)
+                    }
+                    .frame(height: 32)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Search for “\(prompt)”")
             }
-            .padding(.horizontal, 8)
-            .frame(height: height)
-            .background(SearchInk.accent.opacity(hovering ? 0.09 : 0))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Search for \(text)")
-        .help("Search for “\(text)”")
-        .onHover { hovering = $0 }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovering)
+        .font(.system(size: 13))
     }
 }

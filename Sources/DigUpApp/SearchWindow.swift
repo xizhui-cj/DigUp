@@ -338,102 +338,166 @@ struct SearchWindowView: View {
     @State private var kinds: [FileKind: Int] = [:]
     @State private var fieldFocused = false
 
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.colorScheme) private var scheme
+
+    private var home: Bool {
+        model.hasFolders && search.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Divider()
-            HStack(spacing: 0) {
-                content
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if search.showsPreview, let row = search.selectedRow, search.hasResults {
-                    Divider()
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 14) {
-                            PreviewPane(row: row, imageSize: CGSize(width: 292, height: 230),
-                                        open: { search.open(row) })
-                            PreviewActions(row: row, open: { search.open(row) },
-                                           reveal: { NSWorkspace.shared.activateFileViewerSelecting([row.url]) })
-                        }
-                        .padding(16)
-                    }
-                    .frame(width: 324)
-                    .background(Color.primary.opacity(0.025))
+        GeometryReader { geometry in
+            let compact = geometry.size.height < 636
+            VStack(spacing: 0) {
+                if home {
+                    SearchHome(search: search, showsCode: model.hasCode, compact: compact)
+                        .padding(.top, max(0, (geometry.size.height - 700) * 0.35))
                 }
+                // Keep this field mounted through query changes, including marked text from input methods.
+                searchBar
+                    .frame(maxWidth: home ? 654 : .infinity)
+                    .padding(.leading, home ? 0 : 92)
+                    .padding(.trailing, home ? 0 : 92)
+                    .frame(height: home ? 60 : 52)
+                if home {
+                    HomeExamples(search: search, showsCode: model.hasCode).padding(.top, compact ? 6 : 12)
+                    Spacer(minLength: 0)
+                } else {
+                    KindFilters(search: search, showsCode: model.hasCode)
+                        .padding(.leading, 92).padding(.trailing, 16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 4)
+                    Divider()
+                    results
+                    Divider()
+                }
+                statusBar
             }
-            Divider()
-            statusBar
+            .frame(width: geometry.size.width, height: geometry.size.height)
+            .background {
+                Brand.paper
+                if home && contrast == .standard { PaperGrain() }
+            }
+            .background(Color.clear.contentShape(Rectangle()).onTapGesture { search.focusField() })
+            .overlay(alignment: .top) { windowTools }
         }
-        .background(Brand.paper)
         .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: 820, minHeight: 520)
     }
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 4) {
-                HStack(spacing: 8) {
-                    Image(systemName: search.isCode ? FileKind.code.symbol : "magnifyingglass")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(fieldFocused ? SearchInk.accent : SearchInk.secondary)
-                        .frame(width: 20)
-                        .accessibilityHidden(true)
-                    SearchField(text: $search.query, fontSize: 16, placeholder: placeholder,
-                                placeholderColor: .labelColor.withAlphaComponent(0.68),
-                                onMake: { search.field = $0 }, onFocus: { fieldFocused = $0 })
-                    if !search.query.isEmpty {
-                        Button {
-                            search.query = ""
-                            search.focusField()
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(SearchInk.secondary)
-                                .frame(width: 24, height: 32)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Clear search")
-                        .help("Clear search")
+    private var results: some View {
+        HStack(spacing: 0) {
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if search.showsPreview, let row = search.selectedRow, search.hasResults {
+                Divider()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        PreviewPane(row: row, imageSize: CGSize(width: 292, height: 230),
+                                    open: { search.open(row) })
+                        PreviewActions(row: row, open: { search.open(row) },
+                                       reveal: { NSWorkspace.shared.activateFileViewerSelecting([row.url]) })
                     }
+                    .padding(16)
                 }
-                .padding(.horizontal, 12)
-                .frame(height: 40)
-                .background(Brand.fieldFill, in: RoundedRectangle(cornerRadius: 8))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(fieldFocused ? SearchInk.accent : SearchInk.rule, lineWidth: 1)
-                }
-                .animation(.easeOut(duration: 0.15), value: fieldFocused)
-                .padding(.trailing, 4)
-
-                Button {
-                    search.showsPreview.toggle()
-                } label: {
-                    Image(systemName: "sidebar.right")
-                        .foregroundStyle(search.showsPreview ? SearchInk.accent : SearchInk.secondary)
-                        .frame(width: 32, height: 32)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(search.showsPreview ? "Hide preview" : "Show preview")
-                .help(search.showsPreview ? "Hide Preview" : "Show Preview")
-                Button {
-                    app.showSettings()
-                } label: {
-                    Image(systemName: "gearshape")
-                        .foregroundStyle(SearchInk.secondary)
-                        .frame(width: 32, height: 32)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Settings")
-                .help("Settings (⌘,)")
+                .frame(width: 324)
+                .background(Color.primary.opacity(0.025))
             }
-            .font(.system(size: 16))
-            .frame(height: 52)
-            KindFilters(search: search, showsCode: model.hasCode)
         }
-        .padding(.leading, 92) // Clear the traffic lights and align the tabs with the field.
+    }
+
+    private var windowTools: some View {
+        HStack(spacing: 4) {
+            if home {
+                Text("DigUp").font(.system(size: 20, weight: .medium, design: .serif)).tracking(-0.8)
+            }
+            Spacer()
+            Button {
+                search.showsPreview.toggle()
+            } label: {
+                Image(systemName: "sidebar.right")
+                    .foregroundStyle(search.showsPreview ? SearchInk.accent : SearchInk.secondary)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(search.showsPreview ? "Hide preview" : "Show preview")
+            .help(search.showsPreview ? "Hide Preview" : "Show Preview")
+            Button {
+                app.showSettings()
+            } label: {
+                Image(systemName: "gearshape")
+                    .foregroundStyle(SearchInk.secondary)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Settings")
+            .help("Settings (⌘,)")
+        }
+        .font(.system(size: 16))
+        .padding(.leading, 96)
         .padding(.trailing, 16)
+        .frame(height: 52)
+    }
+
+    private var searchBar: some View {
+        let shape = RoundedRectangle(cornerRadius: home ? 12 : 8)
+        let fill = Color.white.opacity(scheme == .dark ? 0.06 : 0.8)
+        return HStack(spacing: home ? 14 : 8) {
+            Image(systemName: search.filter?.symbol ?? (search.isCode ? FileKind.code.symbol : "magnifyingglass"))
+                .font(.system(size: home ? 21 : 16, weight: .regular))
+                .foregroundStyle(search.filter != nil || (!home && fieldFocused) ? SearchInk.accent : Color.primary)
+                .frame(width: home ? 25 : 20)
+                .accessibilityHidden(true)
+            SearchField(text: $search.query, fontSize: 18, placeholder: placeholder,
+                        placeholderColor: .labelColor.withAlphaComponent(0.68),
+                        onMake: { search.field = $0 }, onFocus: { fieldFocused = $0 })
+            if home {
+                Divider().frame(height: 22)
+                filterMenu
+            } else if !search.query.isEmpty {
+                Button {
+                    search.query = ""
+                    search.focusField()
+                } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(SearchInk.secondary)
+                        .frame(width: 24, height: 32).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
+                .help("Clear search")
+            }
+        }
+        .padding(.horizontal, home ? 22 : 12)
+        .frame(height: home ? 60 : 40)
+        .background(shape.fill(home ? fill : Brand.fieldFill))
+        .overlay {
+            shape.strokeBorder(fieldFocused && (!home || contrast == .increased)
+                               ? SearchInk.accent : Color.primary.opacity(fieldFocused ? 0.35 : 0.22), lineWidth: 1)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { search.focusField() }
+    }
+
+    private var filterMenu: some View {
+        Menu {
+            Button("All files") { search.filter = nil; search.focusField() }
+            ForEach(ResultGroupKind.files + (model.hasCode ? [.code] : []), id: \.self) { kind in
+                Button { search.filter = kind; search.focusField() } label: {
+                    Label(kind.title, systemImage: kind.symbol)
+                }
+            }
+        } label: {
+            HStack(spacing: 14) {
+                Text(search.filter?.title ?? "All files").font(.system(size: 14, weight: .medium))
+                Image(systemName: "chevron.down").font(.system(size: 12))
+            }.fixedSize()
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Choose a file type")
     }
 
     @ViewBuilder private var content: some View {
@@ -452,8 +516,6 @@ struct SearchWindowView: View {
             }
             .padding(.bottom, 24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if search.query.trimmingCharacters(in: .whitespaces).isEmpty {
-            SearchHome(search: search, model: model)
         } else if let phase = search.codePhase {
             CodeOffOrHint(phase: phase, search: search) { app.chooseCodeFolders() }
         } else if !search.hasResults {
@@ -474,24 +536,14 @@ struct SearchWindowView: View {
         HStack(spacing: 8) {
             if let progress = model.progress {
                 ProgressView(value: progress).progressViewStyle(.circular).controlSize(.mini)
+            } else if home, model.status.searchable > 0 {
+                Circle().fill(Brand.leaf).frame(width: 6, height: 6)
             }
             // What's indexed: a click shows the folders and their progress.
             Button(model.statusLine) { app.showSettings(.folders) }
                 .buttonStyle(.plain)
                 .lineLimit(1)
-                .help("Folders and indexing")
-            if search.query.isEmpty, model.hasFolders {
-                let names = model.settings.roots.map(\.lastPathComponent)
-                Text("in " + (names.count <= 3 ? names.formatted(.list(type: .and)) : "\(names.count) folders"))
-                    .lineLimit(1).truncationMode(.middle)
-                    .help(names.joined(separator: ", "))
-                if !kinds.isEmpty {
-                    ViewThatFits {
-                        KindCounts(counts: kinds).fixedSize()
-                        Color.clear.frame(width: 0, height: 0)
-                    }
-                }
-            }
+                .help(indexSummary)
             Spacer()
             if search.query.isEmpty, let hotkey = model.hotkey, model.updateAvailable == nil {
                 HStack(spacing: 8) {
@@ -513,10 +565,10 @@ struct SearchWindowView: View {
                 .help("See what's new and update")
             }
         }
-        .font(.system(size: 11))
+        .font(.system(size: home ? 12 : 11))
         .foregroundStyle(SearchInk.secondary)
-        .padding(.horizontal, 20)
-        .frame(height: 36)
+        .padding(.horizontal, home ? 24 : 20)
+        .frame(height: home ? 52 : 36)
         .task(id: search.query.isEmpty ? model.status.files : nil) {
             guard search.query.isEmpty, model.hasFolders else { return }
             var counts: [FileKind: Int] = [:]
@@ -525,10 +577,16 @@ struct SearchWindowView: View {
         }
     }
 
+    private var indexSummary: String {
+        let folders = model.settings.roots.map(\.lastPathComponent).joined(separator: ", ")
+        return ["Folders and indexing", folders, KindCounts(counts: kinds).description]
+            .filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
     private var placeholder: String {
         if search.filter == .code { return "Describe what the code does or enter a name…" }
         if let filter = search.filter { return "Search \(filter.title.lowercased()) by name or description…" }
-        return "Search by name, description, or words you remember…"
+        return "Describe a file, image, or moment…"
     }
 
     private var resultCount: String {
